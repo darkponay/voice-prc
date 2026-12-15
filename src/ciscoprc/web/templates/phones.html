@@ -1,0 +1,61 @@
+{% extends "base.html" %}
+{#- Find and List Phones (Device > Phone): the desk phones as Cisco PRC last read them in CUCM (AXL) and
+    RisPort70, read-only. Each device name opens its Remote Control page (web/phones.py). -#}
+{% block status %}
+{% if read_at is none %}
+{% with flash = flash + ([] if notes and notes[0][0] == "error" else [("warning", "The phones have not been read in CUCM yet: refresh the page in a moment.")]) + notes %}{% include "_status.html" %}{% endwith %}
+{% else %}
+{% with flash = flash + [("info", plural("{n} desk phone, read in CUCM on {when}", "{n} desk phones, read in CUCM on {when}", listed).format(n=listed, when=read_at|when))] + notes %}{% include "_status.html" %}{% endwith %}
+{% endif %}
+{% endblock %}
+{% block content %}
+{% import "_findlist.html" as fl with context %}
+<div class="findlist">
+  {{ fl.title("Phone", listing) }}
+  {{ fl.search(listing, "Find Phone where", fields, ops) }}
+  <div class="scroll">
+  <table class="grid">
+    <thead>
+      <tr>
+        {{ fl.th(listing, "name", "Device Name(Line)") }}
+        {{ fl.th(listing, "description", "Description") }}
+        {{ fl.th(listing, "model", "Device Type") }}
+        {{ fl.th(listing, "pool", "Device Pool") }}
+        {{ fl.th(listing, "numbers", "Directory Numbers") }}
+        {{ fl.th(listing, "status", "Status") }}
+        {{ fl.th(listing, "ip", "IPv4 Address") }}
+        {{ fl.th(listing, "control", "Remote Control") }}
+      </tr>
+    </thead>
+    <tbody>
+      {% for phone, reg, controlled in phones %}
+      <tr class="{{ loop.cycle('row-even', 'row-odd') }}">
+        <td><a href="{{ base }}/phones/{{ phone.name|urlencode }}">{{ phone.name }}</a></td>
+        <td>{{ phone.description }}</td>
+        <td>{{ phone.model }}</td>
+        <td>{{ phone.pool }}</td>
+        <td>{% for line in phone.lines %}<span class="ci20 ci-line"></span>{{ line.dn }}{% if not loop.last %}<br>{% endif %}{% endfor %}</td>
+        <td>{% if reg is none %}Unknown{% else %}{{ reg.status }}{% if reg.registered and reg.node %} with {{ reg.node }}{% endif %}{% endif %}</td>
+        <td>{% if reg is not none %}{{ reg.ips|join(", ") }}{% endif %}</td>
+        <td>{% if controlled %}Controlled{% else %}<span class="note">Not controlled</span>{% endif %}</td>
+      </tr>
+      {% else %}
+      <tr class="noresult">
+        <td colspan="8">{% if listing.searched and listing.total %}No phone matches the search.{% else %}No desk phone in CUCM (or not read yet).{% endif %}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  </div>
+  {{ fl.pager(listing) }}
+</div>
+<fieldset>
+  <legend>Where This List Comes From</legend>
+  <table class="facts" role="presentation">
+    <tr><td>Phones</td><td>the desk phones of CUCM (device names starting with SEP), read every 5 minutes with Cisco PRC's AXL account</td></tr>
+    <tr><td>Status, IPv4 Address</td><td>{% if registrations_at %}RisPort70, read on {{ registrations_at|when }} (every minute){% else %}RisPort70, not read yet{% endif %}</td></tr>
+    <tr><td>Remote Control Account</td><td>{{ account or "none" }}: controls {{ controlled }} of these phones <span class="note">(phones.control_user, System > Remote Control Settings)</span></td></tr>
+  </table>
+  <p class="note">Cisco PRC shows the screen and presses the keys only of a registered phone that the remote control account controls (its Controlled Devices in Cisco Unified CM Administration, User Management > Application User or End User), with Web Access enabled on the phone. Each key pressed is logged with your user ID.</p>
+</fieldset>
+{% endblock %}

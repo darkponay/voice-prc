@@ -1,0 +1,52 @@
+<h2>Remote Control Settings</h2>
+<p>System > Remote Control Settings sets the account with which Cisco PRC reaches the phones, and how often the
+live view reads a screen. It works as the other settings pages do (see
+<a href="{{ help_url }}/cucm-settings">CUCM Settings</a>): Save writes only what you changed, and saved settings
+apply when Cisco PRC restarts.</p>
+
+<h3>The remote control account</h3>
+<p>A phone obeys a request (a screenshot, a key) only with the user ID and password of a CUCM user that controls
+it: the phone asks CUCM (its Authentication URL), which checks the password and the user's Controlled Devices.
+Create, in Cisco Unified CM Administration, a dedicated account for Cisco PRC:</p>
+<ul>
+  <li>an application user (User Management > Application User) or an end user, <b>with no roles and in no access
+    control group</b>: the phones' web servers speak plain HTTP, so its password crosses the network in clear.
+    Never use an administrator's account, nor Cisco PRC's AXL account (refused);</li>
+  <li>with the phones Cisco PRC may control in its Controlled Devices (Device Information, Device Association):
+    only those phones show their screen and take keys;</li>
+  <li>with a credential policy whose password does not expire, or keep Cisco PRC's copy up to date.</li>
+</ul>
+
+<h3>Fields</h3>
+<dl>
+  <dt>Remote Control Account</dt>
+  <dd>That account's user ID. Empty: remote control is off (the phones are still listed).</dd>
+  <dt>Remote Control Account Password</dt>
+  <dd>Its password. Leave the field empty to keep the saved one; a new password is tested before it is saved,
+    and it is never shown again. For another account, type it again.</dd>
+  <dt>Live View Refresh (seconds)</dt>
+  <dd>How often the live view reads a phone's screen (2 to 60, 3 by default).</dd>
+</dl>
+
+<h3>Buttons</h3>
+<dl>
+  <dt>Save</dt>
+  <dd>A change of the account or of its password is tested first, as the phones will check it: Cisco PRC reads
+    the account in CUCM (AXL: does it exist, which phones does it control), then asks CUCM's authentication
+    service (https://publisher:8443/ccmcip/authenticate.jsp) whether it may control one of its Controlled
+    Devices. Nothing is saved if it does not work. A warning lists the access control groups the account belongs
+    to, if any.</dd>
+  <dt>Test Account</dt>
+  <dd>Runs the same test with the values on the page, and saves nothing.</dd>
+</dl>
+<p>CUCM counts a wrong password as a failed logon of the account. Cisco PRC counts the refusals of the account
+together, whatever sent the password (this test, the phones, the command line), and keeps the count across
+restarts: after 2 refusals in a row, it sends nothing with the account until 30 minutes pass without one, so that
+it never locks the account by itself (3 failed logons by default in CUCM's Credential Policy). An accepted test
+ends the count, as in CUCM.</p>
+
+<h3>Related Topics</h3>
+<ul>
+  <li><a href="{{ help_url }}/remote-control">Phone Remote Control</a></li>
+  <li><a href="{{ help_url }}/cucm-settings">CUCM Settings</a></li>
+</ul>

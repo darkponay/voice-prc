@@ -2,7 +2,7 @@
 {#- “About”, the page after login: CUCM 15's home page (showHome.do), its parts and sizes measured on
     it. Its title bar, empty; its band (#2f6681, 150px, the masthead picture on the right, then two
     stripes): the product, its version, its installation, its last successful reads; under the band
-    the admin's previous login; then the notice and the links, in plain text. Cisco PRC's own facts
+    the admin's previous login; then what it is (cisco-apps' login page says the same), and its help. Cisco PRC's own facts
     in CUCM's places. The Status box only for a message (e.g. CUCM refusing the password of its account). -#}
 {% block titlebar %}<div class="titlebar"></div>{% endblock %}
 {% block status %}{% if flash %}{% include "_status.html" %}{% endif %}{% endblock %}
@@ -27,9 +27,8 @@
   {%- if previous_login %}User {{ session.userid }} last logged in to this server on {{ previous_login[0]|long_when }}, from {{ previous_login[1] }} using HTTPS
   {%- else %}User {{ session.userid }} has no earlier login to this server on record.{% endif %}</div>
 <div class="home-notice">
-  <p>Cisco PRC {{ version }}<br>Not a Cisco product.</p>
-  <p>Cisco PRC shows the screen of Cisco IP phones and presses their keys, through the phones' own XML API (CGI/Screenshot, CGI/Execute), as the phone's own user would. It reads CUCM (AXL: the phones and the remote control account's Controlled Devices; RisPort70: where each phone is registered) with the account set on Cisco Apps Administration, and reaches a phone only with the remote control account, which CUCM authorizes for its Controlled Devices.</p>
-  <p>The Cisco images on these pages come from the CUCM publisher's own theme files.</p>
+  <p>Cisco PRC shows the screen of Cisco IP phones and presses their keys, from the web.</p>
+  <p>Not a Cisco product. The Cisco images come from the CUCM publisher.</p>
   {%- set help = "For information about Cisco PRC please see its {link}.".split("{link}") %}
   <p>{{ help[0] }}<a href="{{ base }}/help/" target="HelpSystem">Online Help</a>{{ help[1] }}</p>
 </div>

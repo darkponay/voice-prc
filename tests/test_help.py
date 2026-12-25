@@ -118,14 +118,11 @@ def test_login_lands_on_about_as_cucms_home_page(web, monkeypatch):  # noqa: F81
     assert "Unity Connection" not in parts["band"] and "Stalwart" not in parts["band"]
     # CUCM shows the login before this one: there is none yet.
     assert parts["login"] == "User bjones has no earlier login to this server on record."
-    assert parts["notice"][:2] == ["Cisco PRC 9.8.7<br>Not a Cisco product.",
-                                   "Cisco PRC shows the screen of Cisco IP phones and presses their keys, through the "
-                                   "phones' own XML API (CGI/Screenshot, CGI/Execute), as the phone's own user would. "
-                                   "It reads CUCM (AXL: the phones and the remote control account's Controlled Devices; "
-                                   "RisPort70: where each phone is registered) with the account set on Cisco Apps "
-                                   "Administration, and reaches a phone only with the remote control account, which CUCM "
-                                   "authorizes for its Controlled Devices."]
-    assert parts["notice"][3] == (f'For information about Cisco PRC please see its <a href="{BASE}/help/" '
+    # The same two lines as on cisco-apps' login page (its preset, share/products/cisco-prc.toml).
+    assert parts["notice"][:2] == [
+        "Cisco PRC shows the screen of Cisco IP phones and presses their keys, from the web.",
+        "Not a Cisco product. The Cisco images come from the CUCM publisher."]
+    assert parts["notice"][2] == (f'For information about Cisco PRC please see its <a href="{BASE}/help/" '
                                   'target="HelpSystem">Online Help</a>.')
     login(client, previous_login=("2026-11-20T08:00:00+00:00", "192.0.2.7"))
     # As CUCM writes it: "User axluser last logged in to this cluster on Tuesday, November 24, 2026 2:10 AM CET, ..."

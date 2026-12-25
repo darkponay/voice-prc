@@ -1,38 +1,34 @@
 #!/usr/bin/env bash
-# Install or update Cisco PRC on Debian 13, on a host set up by cisco-apps. As root:
+# Install or update Cisco PRC on Debian 13, on a host set up by cisco-apps. cisco-apps runs it, from Cisco
+# Apps Administration (Software Upgrades > Install/Upgrade) or its command cisco-apps-install (README.md,
+# "Install"). By hand, for development, as root, from a copy of the repository:
 #
 #   bash deploy/install.sh [--dry-run] [--host svc.example.net] [--repo URL]
 #
-# cisco-apps comes first (its README.md, "Install on Debian 13"): it installs every Debian package
-# Cisco PRC needs (Python, git, Apache...), Apache's modules, the host's two sites, CUCM's images, and
-# the host's login page, https://<host>/, which every application shares. This script checks it
-# (cisco-apps-update --require) and installs no package itself, then adds only Cisco PRC's own pieces:
-# its system user, its code and service, its bootstrap file, its two Apache snippets in the folders of
+# cisco-apps comes first, at level 7 or later (its README.md, "Install on Debian 13"): it installs every
+# Debian package Cisco PRC needs (Python, git, Apache...), Apache's modules, the host's two sites, CUCM's
+# images, and the host's login page, https://<host>/, which every application shares. This script checks it
+# (cisco-apps-update --require) and installs no package itself, then adds only Cisco PRC's own pieces: its
+# system user, its code and service, its bootstrap file, its two Apache snippets in the folders of
 # cisco-apps' sites, and its product file (Cisco PRC then uses the shared login, and "Navigation" lists it).
 #
-# Run it from the clone of the repository in /opt/cisco-prc/src (README.md, "Install on Debian 13"):
-#   git clone https://github.com/darkponay/cisco-prc.git /opt/cisco-prc/src
-#   bash /opt/cisco-prc/src/deploy/install.sh --dry-run
-# Run from a copy elsewhere, it copies that copy to /opt/cisco-prc/src; run alone, it clones --repo
-# there, or updates that clone. To upgrade Cisco PRC: git -C /opt/cisco-prc/src pull --ff-only, then
-# run /opt/cisco-prc/src/deploy/install.sh again (cisco-apps first when the level it needs changes).
-# Each time:
+# Nothing is asked about this host, and no secret file is needed: its name (cisco-apps-update --host;
+# another one: --host), the login, the administrators, CUCM's settings and the time zone are cisco-apps';
+# the remote control account is set on Cisco PRC's own page.
+#
+# It copies its own copy of the repository to /opt/cisco-prc/src; run alone, without one, it clones --repo
+# there, or updates that clone. Each time:
 #   - the host's name is checked before anything is changed: once installed, it is the one of
 #     /etc/cisco-prc/config.toml (web.admin_base_url; another --host is refused);
 #   - /etc/cisco-prc/config.toml is left as it is;
-#   - the systemd unit is replaced by Cisco PRC's (the one it replaces is kept as
-#     cisco-prc.service.old; local changes go in "systemctl edit cisco-prc");
-#   - an Apache snippet or the product file that differs from Cisco PRC's is shown, and replaced
-#     (kept as .bak) unless you say no: the shared login needs them;
+#   - the systemd unit is replaced by Cisco PRC's (the one it replaces is kept as cisco-prc.service.old;
+#     local changes go in "systemctl edit cisco-prc");
+#   - an Apache snippet or the product file that differs from Cisco PRC's is shown, and replaced (kept as
+#     .bak) unless you say no: the shared login needs them;
 #   - cisco-prc is restarted, apache2 only if Cisco PRC's snippets or www-data's groups changed;
 #   - "cisco-prc check --login" tells, at the end, whether the shared login answers.
 #
-# No secret file at any point: the login, CUCM's settings and the time zone are cisco-apps'; the
-# remote control account is set on Cisco PRC's own page.
-#
 # --dry-run: says what each step would do, changes nothing (it may be run as any user).
-#
-# Not yet tried on a real server: read the output of --dry-run first.
 
 set -euo pipefail
 
@@ -149,7 +145,7 @@ check_system() {
     else
         warn "this script is written for Debian 13, not ${id:-an unknown system} ${version}"
         if [ "$DRY_RUN" = 0 ]; then
-            ask "Continue anyway?" n || die "stopped: nothing was changed"
+            ask "Continue anyway?" n || die "this server is not Debian 13"
         fi
     fi
     if [ ! -d /run/systemd/system ]; then
@@ -192,26 +188,9 @@ cisco_apps() {
     note "its sites: $SITE (port 80) and $SITE-ssl (port 443), for ${APPS_HOST:-its host}"
 }
 
-ask_host() {
-    local default answer
-    if [ -z "$HOST" ] && [ -n "$APPS_HOST" ]; then
-        HOST=$APPS_HOST                  # cisco-apps' host, without asking (another one: --host)
-        return
-    fi
-    default=${HOST:-$(hostname -f 2>/dev/null || hostname 2>/dev/null || true)}
-    default=$(lower "$default")
-    if [ -z "$HOST" ] && [ "$DRY_RUN" = 0 ] && [ -t 0 ]; then
-        read -r -p "This server's host name, without https:// or a path (Cisco PRC is then https://<host>/prc/) [$default]: " answer || answer=""
-        HOST=${answer:-$default}
-    else
-        HOST=$default
-    fi
-    HOST=$(lower "$HOST")
-}
-
 # The host's name, before anything is changed (the bootstrap file and Apache's snippets are written
-# for it): once installed, the one of the bootstrap file's web.admin_base_url (another --host is
-# refused); else --host, else cisco-apps' host, else asked (default: hostname -f). Always in lower case.
+# for it), never asked: once installed, the one of the bootstrap file's web.admin_base_url (another
+# --host is refused); else --host, else cisco-apps' host. Always in lower case.
 find_host() {
     say "The host's name"
     local found=""
@@ -232,7 +211,9 @@ find_host() {
         HOST=$found
         note "$HOST (web.admin_base_url in $CONFIG)"
     else
-        ask_host
+        HOST=${HOST:-$APPS_HOST}
+        [ -n "$HOST" ] ||
+            die "no host name: cisco-apps-update --host gives none; give one with --host, e.g. --host svc.example.net"
     fi
     valid_host "$HOST" || die "not a full host name: '$HOST' (give one with --host, e.g. --host svc.example.net)"
     if [ -z "$SITE" ]; then
@@ -249,8 +230,7 @@ find_host() {
 
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 CHECKOUT=$(cd "$HERE/.." && pwd)
-FROM=clone      # copy: from the repository this script is in ($SRC itself, as documented);
-                # clone: git clone/pull into $SRC (this script run alone)
+FROM=clone      # copy: from the repository this script is in; clone: git clone/pull into $SRC
 CODE=$SRC       # where the files below are read from (config.example.toml, deploy/...)
 
 find_code() {
@@ -284,8 +264,8 @@ copy_code() {
         fi
         return
     fi
-    if [ "$CHECKOUT" = "$SRC" ]; then
-        note "running from $SRC: the code is already there (an upgrade pulls it first: git -C $SRC pull --ff-only)"
+    if [ "$CHECKOUT" -ef "$SRC" ]; then   # the same folder, however its path is written
+        note "running from $SRC: the code is already there"
         return
     fi
     if [ -d "$SRC/.git" ]; then
@@ -327,8 +307,8 @@ python_env() {
         warn "Cisco PRC needs Python 3.11 or later: python3 is missing here, or older"
     fi
     [ -x "$VENV/bin/python" ] || run python3 -m venv "$VENV"
-    # pip builds in $SRC, the long-lived git clone: setuptools reuses its build/ and never removes
-    # from it, so a file deleted upstream would stay in the wheel after a git pull.
+    # pip builds in $SRC: run from there again (a git clone, updated), setuptools reuses its build/ and
+    # never removes a file from it, so a module deleted upstream would stay in the wheel.
     run rm -rf "$SRC/build" "$CISCO_APPS_CLIENT/build"
     # cisco-apps' library first, from its folder: it is on no package index.
     run "$VENV/bin/pip" install --quiet --disable-pip-version-check --upgrade "$CISCO_APPS_CLIENT"

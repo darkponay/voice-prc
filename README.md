@@ -27,10 +27,9 @@ user ID and password, which the phone checks with CUCM: a CUCM account whose
 Controlled Devices include the phone, the **remote control account** (see "CUCM
 setup"). CUCM is never written to.
 
-> Status: written and tested against fakes only (`pytest`). Nothing
-> has run against a real CUCM or a real phone yet, and the installer has not run
-> on a server. "Not tested" below lists what was taken from Cisco's documents
-> and needs checking on a real cluster.
+> Status: installed on a Debian 13 host; its keys and screens are tested against
+> fakes only (`pytest`). "Not tested" below lists what was taken from Cisco's
+> documents and needs checking on a real cluster.
 
 ## What it does, and what it never does
 
@@ -76,110 +75,90 @@ setup"). CUCM is never written to.
 Not included: video, the phone's audio, touch screens' gestures (a key per
 button only), Webex/MPP and CE devices (no XML API), and Jabber.
 
-## Install on Debian 13 (behind Apache)
+## Install
 
-Install cisco-apps first (its README.md, "Install on Debian 13"): it installs
-every Debian package Cisco PRC needs (Python, git, Apache...), Apache's modules,
-the host's two sites and CUCM's images, which Cisco PRC uses and never changes.
-Cisco PRC needs cisco-apps level 7 (cisco-apps 1.1.0 or later): the shared login,
-and the library with the common parts of the pages. Do its setup too (the connection
-to CUCM, the administrators, the time zone): Cisco PRC has none of its own. The CUCM
-account set there needs the roles of "CUCM setup" below. Cisco PRC's installer installs
-no Debian package: its Python libraries come from PyPI, in its own virtual environment,
-and cisco-apps' library from the host (`/opt/cisco-apps/src/client`).
+1. cisco-apps, installed and set up, once for all the applications of the server:
+   https://github.com/darkponay/cisco-apps, version 1.2.0 or later (its README.md, "Install
+   on Debian 13"). The CUCM account set there needs the roles of "CUCM setup" below.
+2. In Cisco Apps Administration, **Software Upgrades > Install/Upgrade**: paste this link,
+   **Next**, **Install**.
 
-Then, as root (`su -` or `sudo -i` first if you log in with another account),
-clone Cisco PRC's public repository into `/opt/cisco-prc/src` and run its
-installer from there:
+   `https://github.com/darkponay/cisco-prc`
 
-```bash
-git clone https://github.com/darkponay/cisco-prc.git /opt/cisco-prc/src
-bash /opt/cisco-prc/src/deploy/install.sh --dry-run   # what it would do; nothing is changed
-bash /opt/cisco-prc/src/deploy/install.sh
-```
+Cisco PRC is then in the Navigation menu. There is nothing else to do on the server, and
+nothing is asked: the host's name, the login, the administrators, the connection to CUCM and
+the time zone are cisco-apps'.
 
-The installer takes the service's host name from cisco-apps
-(`cisco-apps-update --host`), else asks for it (or `--host svc.example.net`),
-then:
+The same on the server's command line, as root: `cisco-apps-install https://github.com/darkponay/cisco-prc`
 
-1. checks that cisco-apps (level 7) is there (`cisco-apps-update --require 7`),
-   and stops before any change if it is not, or older: install or upgrade
-   cisco-apps first;
+By hand, for development, as root, from a copy of the repository: `bash deploy/install.sh`
+(`--dry-run`: what it would do; nothing is changed).
+
+What the installer (`deploy/install.sh`) does, in this order:
+
+1. stops before any change if cisco-apps is missing or older than level 7
+   (`cisco-apps-update --require 7`);
 2. creates the system user `cisco-prc`;
-3. installs cisco-apps' library, then the clone it runs from, `/opt/cisco-prc/src`
-   (owned by root), in `/opt/cisco-prc/venv`, and links `/usr/local/bin/cisco-prc` (run
-   from a copy elsewhere, it first copies that copy to `/opt/cisco-prc/src`);
-4. creates `/var/lib/cisco-prc` (mode 700, owned by `cisco-prc`), the database's
-   folder;
-5. writes `/etc/cisco-prc/config.toml`, the bootstrap file (see "Configuration
-   and secrets"), for that host name. One that is already there is never
-   overwritten;
-6. installs the systemd unit `cisco-prc.service`, enables it and (re)starts it;
-7. Apache: adds `www-data` to the `cisco-prc` group and Cisco PRC's two snippets
-   (`/etc/apache2/<site>.d/cisco-prc.conf` and
-   `/etc/apache2/<site>-ssl.d/cisco-prc-ssl.conf`, where `<site>` is the site
-   cisco-apps made, `cisco-apps-update --site`), and restarts Apache only when they
-   or the group changed, after `apache2ctl configtest` (if Apache refuses them,
-   they are taken back, the replaced ones from their `.bak`, and Apache is not
-   restarted); then writes the product file
-   `/etc/cisco-apps.d/cisco-prc.toml` (`shared_login = true`) and runs
-   `cisco-apps-update`, which opens the login to Cisco PRC and lists it in the
-   "Navigation" menu;
-8. checks that the login answers (`cisco-prc check --login`: nothing is sent to CUCM).
+3. copies the code to `/opt/cisco-prc/src` (owned by root), installs cisco-apps' library
+   (`/opt/cisco-apps/src/client`) and Cisco PRC in `/opt/cisco-prc/venv` (their Python
+   libraries come from PyPI), and links `/usr/local/bin/cisco-prc`;
+4. creates `/var/lib/cisco-prc` (mode 700, owned by `cisco-prc`), the database's folder;
+5. writes `/etc/cisco-prc/config.toml`, the bootstrap file (see "Configuration and
+   secrets"), for cisco-apps' host name (`cisco-apps-update --host`). One already there is
+   never overwritten, and its host name stays;
+6. installs the systemd unit `cisco-prc.service`, enables it and (re)starts it. The one it
+   replaces is kept as `cisco-prc.service.old`: local changes go in a drop-in
+   (`systemctl edit cisco-prc`);
+7. adds `www-data` to the `cisco-prc` group and Cisco PRC's two Apache snippets,
+   `/etc/apache2/<site>.d/cisco-prc.conf` and `/etc/apache2/<site>-ssl.d/cisco-prc-ssl.conf`
+   (`<site>`: cisco-apps' site, `cisco-apps-update --site`), and restarts Apache only when
+   they or the group changed, after `apache2ctl configtest`. If Apache refuses them, they
+   are taken back;
+8. writes the product file, `/etc/cisco-apps.d/cisco-prc.toml` (`shared_login = true`), and
+   runs `cisco-apps-update`, which opens the login and CUCM's settings to Cisco PRC and
+   lists it in the "Navigation" menu;
+9. checks that the login answers (`cisco-prc check --login`).
 
-A file already there that differs from Cisco PRC's is shown, and replaced (kept
-as `.bak`) unless you say no: the login needs them. The other applications' and
-cisco-apps' files are never changed. No secret file at any point: the remote control
-account and its password are set on the config page.
+A snippet or a product file that differs from Cisco PRC's is replaced, and kept as `.bak`:
+the login needs this version's. The Debian packages, Apache's modules, the host's two sites,
+their certificate and CUCM's images are cisco-apps': Cisco PRC's installer never changes
+them, nor the other applications' files. No secret file at any point: Cisco PRC's own
+settings are set on its pages.
 
 ### First setup
 
-Open `https://svc.example.net/`, choose "Cisco Phone Remote Control" in Navigation and log
-in with a CUCM administrator's account (while cisco-apps is not set up, that page opens
-its setup). Then open **System > Remote Control Settings**: type the remote control
-account (see "CUCM setup") and its password, "Test Account" if you like (nothing is
-saved), then "Save": Cisco PRC uses them at once. Until then the phones are listed but no
-screen or key can be used.
+Open `https://svc.example.net/` and choose "Cisco Phone Remote Control" in Navigation. Then
+open **System > Remote Control Settings**: type the remote control account (see "CUCM setup")
+and its password, "Test Account" if you like (nothing is saved), then "Save": Cisco PRC uses
+them at once. Until then the phones are listed but no screen or key can be used. The help
+(**Help > Contents**, "To begin") takes you through it.
 
 `sudo -u cisco-prc cisco-prc check` says whether CUCM lets Cisco PRC read all it needs, and
 which role is missing otherwise; so does **Device > Phone**.
 
-### Upgrade an existing install
+### Upgrade
 
-As root: upgrade cisco-apps first when the level Cisco PRC needs changes (its
-README.md, "Upgrade"; the installer says so and stops otherwise), then pull the
-new version and run the installer again:
+The same as the install, with the same link: **Software Upgrades > Install/Upgrade** (or,
+on the server's command line,
+`cisco-apps-install https://github.com/darkponay/cisco-prc`). The page shows the version
+installed and the one it found. When Cisco PRC needs a newer cisco-apps, it says so:
+upgrade cisco-apps first, in the same way (https://github.com/darkponay/cisco-apps). A
+cisco-apps older than 1.2.0 has neither this page nor this command: upgrade it by hand,
+once, as its README.md says ("Upgrade").
 
-```bash
-git -C /opt/cisco-prc/src pull --ff-only
-bash /opt/cisco-prc/src/deploy/install.sh --dry-run   # nothing is changed
-bash /opt/cisco-prc/src/deploy/install.sh
-```
+The settings and the data stay; cisco-prc restarts. `/etc/cisco-prc/config.toml` is left as
+it is: a setting still in it that is no longer read there is ignored, and `cisco-prc check`
+and `cisco-prc settings` name it.
 
-An earlier install whose `/opt/cisco-prc/src` is a copy, not a clone: move it
-aside (`mv /opt/cisco-prc/src /opt/cisco-prc/src.copy`), clone as in "Install on
-Debian 13", run the installer, then delete the old copy.
-
-What the installer does with what it finds:
-- `/etc/cisco-prc/config.toml` is left as it is (a setting of the config page
-  still in it is ignored: `cisco-prc check` and `cisco-prc settings` name it);
-- the systemd unit is replaced by Cisco PRC's; the one it replaces is kept as
-  `/etc/systemd/system/cisco-prc.service.old`. Local changes go in a drop-in:
-  `systemctl edit cisco-prc`;
-- only Cisco PRC's two snippets and its product file are shown and replaced
-  (`.bak`), unless you say no;
-- cisco-prc is restarted; Apache only if a snippet or the group changed;
-- `cisco-apps-update` runs; the command's link is refreshed.
-
-From version 0.1, which had a login page and CUCM settings of its own: set up
-cisco-apps first (its wizard), with a CUCM account that has the roles of "CUCM setup"
-(Cisco PRC's own, `cisco-prc-api`, has them). The database is upgraded when the new
-version starts: the remote control account, its password, its refusals and the live view's
-interval stay; the CUCM settings, the CUCM account's password, the administrators and the
-time zone are deleted, as cisco-apps has its own. That cannot be undone: to be able to go
-back, copy `/var/lib/cisco-prc` first (`systemctl stop cisco-prc`, then `cp -a`). In CUCM,
-the account `cisco-prc-api` and the `Cisco PRC API` access control group are no longer
-used, unless cisco-apps uses that account.
+From version 0.1 (it had a login page and CUCM settings of its own), the database is
+upgraded when the new version starts: the remote control account, its password, its
+refusals and the live view's interval stay; the CUCM settings, the CUCM account's
+password, the administrators and the time zone are deleted, as cisco-apps has its own.
+That cannot be undone: to be able to go back, copy `/var/lib/cisco-prc` first
+(`systemctl stop cisco-prc`, `cp -a`, then `systemctl start cisco-prc`: the installation
+keeps a copy of the installed version only when it runs). In CUCM, the account
+`cisco-prc-api` (it has the roles needed) and the `Cisco PRC API` access control group are
+no longer used, unless cisco-apps uses that account.
 
 ### Uninstall
 
@@ -202,7 +181,8 @@ rm -f /etc/systemd/system/cisco-prc.service /etc/systemd/system/cisco-prc.servic
 rm -rf /etc/systemd/system/cisco-prc.service.d   # a drop-in (systemctl edit cisco-prc), if any
 systemctl daemon-reload
 rm -f /usr/local/bin/cisco-prc
-rm -rf /opt/cisco-prc /etc/cisco-prc /var/lib/cisco-prc   # the clone /opt/cisco-prc/src with it
+rm -rf /opt/cisco-prc /etc/cisco-prc /var/lib/cisco-prc
+rm -rf /var/backups/cisco-apps/cisco-prc         # cisco-apps-install's copy of the previous version and its database
 userdel cisco-prc                                # and its group, cisco-prc (www-data left it above)
 ```
 
@@ -414,7 +394,6 @@ Written from Cisco's documents and checked only against fakes; to check on a rea
   ("Failed Logon", "Reset Failed Logon Attempts Every"): Cisco PRC assumes at
   least 3 and 30 minutes.
 - The CUCM look of the new pages next to Cisco PDM's and Cisco UMB's.
-- The installer, on a real server.
 
 ## Development
 

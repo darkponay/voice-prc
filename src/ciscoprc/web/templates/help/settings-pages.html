@@ -1,0 +1,46 @@
+<h2>Settings of Cisco PRC</h2>
+<p>Cisco PRC has one settings page, System > <a href="{{ help_url }}/remote-settings">Remote Control Settings</a>:</p>
+<ul>
+  <li>Under each field, "Value:" says where the value in use comes from: <b>database</b> (set on this page)
+    or <b>default</b> (Cisco PRC's own).</li>
+  <li>Save writes only the fields you changed, after checking them as Cisco PRC checks its configuration when
+    it starts. A value that cannot work is not saved, and the page says why. If another administrator saved
+    the page meanwhile, nothing is saved and the page shows their values.</li>
+  <li>Cisco PRC uses what you save at once, without a restart.</li>
+  <li>Revert to the Default Value, next to a field, removes its database value at the next Save: the field
+    then has its default.</li>
+</ul>
+
+<h3>Settings that are not here</h3>
+<ul>
+  <li>The connection to CUCM, the administrators and the time zone are the same for every application of this server. They
+    are set once, on <b>Cisco Apps Administration</b>: choose it in Navigation, then Go (see its
+    <a href="{{ apps_help }}/cucm-settings">CUCM Settings</a> and
+    <a href="{{ apps_help }}/administrators">Administrators</a>). Cisco PRC takes a change within 30 seconds, without
+    a restart.</li>
+  <li>Only the technical settings (the database's path, where Cisco PRC listens, this site's own address) are
+    in <code>/etc/cisco-prc/config.toml</code>.</li>
+</ul>
+
+<h3>The CUCM account</h3>
+<p>Cisco PRC reads the phones with the CUCM account set on Cisco Apps Administration. Besides what the other applications
+need, that account must have these roles in CUCM:</p>
+<ul>
+  <li>"Standard AXL API Users" and "Standard AXL Read Only API Access" (or "Standard AXL API Access"): the phones, and what
+    the remote control account controls;</li>
+  <li>"Standard CCM Admin Users" and "Standard SERVICEABILITY Read Only": where each phone is registered (RisPort70).</li>
+</ul>
+<p>When one is missing, Device > <a href="{{ help_url }}/phones">Phone</a> says which.</p>
+
+<h3>When CUCM refuses the account's password</h3>
+<p>If the account is locked or its password changed in CUCM, Cisco PRC stops reading CUCM, says on every page when it
+will try again, and tries once every 35 minutes, longer than CUCM's lockout. The phones already read stay on the pages.
+Their screens and keys still work for 15 minutes, then stop until CUCM accepts the account again: Cisco PRC reads the
+phones' addresses with that account. After a password change, save the new password on Cisco Apps Administration: Cisco
+PRC then uses it at once.</p>
+
+<h3>Related Topics</h3>
+<ul>
+  <li><a href="{{ help_url }}/remote-settings">Remote Control Settings</a></li>
+  <li><a href="{{ help_url }}/login">Login and Sessions</a></li>
+</ul>

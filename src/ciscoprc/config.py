@@ -5,10 +5,11 @@ database, where the service listens, the config page's own address); the install
 it. Every other setting (PAGE_SETTINGS) is set on the config page only: it is kept in the
 database (store.settings), else it has its default. parse() takes those as `overrides` and
 validates everything the same way, and Config.origins says where each value comes from
-("database" or "default"). A page setting written in the file is ignored and reported
-(Config.notes). Passwords and keys are never in the file (the config page keeps them in the
-database). Unknown or misspelled settings are errors, so a typo never falls back to a default
-silently.
+("database" or "default"). The login, the administrators, CUCM's settings and the time zone are
+cisco-apps', the same for every application of the host: the running service asks it for them
+(server.State.shared). A page setting written in the file is ignored and reported (Config.notes).
+Passwords are never in the file (the config page keeps them in the database). Unknown or misspelled
+settings are errors, so a typo never falls back to a default silently.
 """
 
 from __future__ import annotations
@@ -21,41 +22,35 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from ciscoprc.cucm.admins import ADMIN_MAX_AGE, MAX_REFRESH_SECONDS, name_problem
+from ciscoprc.cucm.names import name_problem
 from ciscoprc.net import IPAddress, parse_ip
 
 DEFAULT_PATH = Path("/etc/cisco-prc/config.toml")
 
-SECTIONS = ("cucm", "phones", "web", "database")
-# Sections of older versions: accepted, ignored, and reported (Config.notes). None yet: this is
-# Cisco PRC's first version.
-OBSOLETE_SECTIONS: dict[str, str] = {}
-DEFAULT_ADMIN_GROUPS = ("Standard CCM Super Users",)
+SECTIONS = ("phones", "web", "database")
+SHARED = "set on Cisco Apps Administration, for every application of this server"
+# Sections of older versions: accepted, ignored, and reported (Config.notes).
+OBSOLETE_SECTIONS: dict[str, str] = {
+    "cucm": f"config.toml still has a [cucm] section: ignored, CUCM's settings are {SHARED}. Remove it from config.toml.",
+}
 
 # The settings the config page sets (kept in the database; never read from the file). The
 # others (BOOTSTRAP) stay in the file: Cisco PRC needs them before its database and pages exist.
-PAGE_SETTINGS = (
-    "cucm.publisher", "cucm.api_user", "cucm.axl_version", "cucm.ca_pem",
-    "phones.control_user", "phones.live_view_seconds",
-    "web.timezone", "web.admin_groups", "web.admin_users", "web.admin_refresh_seconds",
-)
+PAGE_SETTINGS = ("phones.control_user", "phones.live_view_seconds")
 BOOTSTRAP = (
     "database.path", "web.listen_socket", "web.listen_host", "web.listen_port", "web.trusted_proxies",
     "web.admin_base_url",
 )
-# The config page's menu entries that set the settings (PAGE_SETTINGS).
-CUCM_MENU = "System > CUCM Settings"
+# The config page's menu entry that sets the settings (PAGE_SETTINGS).
 REMOTE_MENU = "System > Remote Control Settings"
-ACCESS_MENU = "System > Configuration Site Access"
-SETTING_MENUS = (CUCM_MENU, REMOTE_MENU, ACCESS_MENU)
+SETTING_MENUS = (REMOTE_MENU,)
 # Settings older versions read from the file that no page setting takes as they are: accepted,
-# ignored, and reported (Config.notes; {value}: what the file sets). None yet: this is Cisco
-# PRC's first version. No secret file and no CA file are ever read, and no domain is added to a
-# login name.
-OLD_SETTINGS: dict[str, str] = {}
-MAX_PEM = 64 * 1024  # a pasted CA certificate (or chain)
+# ignored, and reported (Config.notes; {value}: what the file sets).
+OLD_SETTINGS: dict[str, str] = {
+    f"web.{name}": f"config.toml still sets web.{name} = {{value}}: ignored, it is {SHARED}. Remove it from config.toml."
+    for name in ("timezone", "admin_groups", "admin_users", "admin_refresh_seconds")
+}
 # The live view of a phone's screen (static/remote.js): one screenshot this often, at most. A phone
 # takes about a second to make one; faster would only queue them.
 MIN_LIVE_VIEW_SECONDS = 2
@@ -66,14 +61,6 @@ _MISSING = object()
 
 class ConfigError(Exception):
     """The configuration file is missing, unreadable or invalid."""
-
-
-@dataclass(frozen=True)
-class CucmConfig:
-    publisher: str
-    api_user: str
-    axl_version: str
-    ca_pem: str = ""  # the CA certificate(s) set on the config page (PEM); empty: the system's authorities
 
 
 @dataclass(frozen=True)
@@ -91,17 +78,9 @@ class WebConfig:
     listen_host: str
     listen_port: int
     listen_socket: str  # Unix socket path; when set, it replaces listen_host/listen_port
-    trusted_proxies: frozenset[IPAddress]  # only these may tell us the client's IP (X-Forwarded-For)
+    trusted_proxies: frozenset[IPAddress]  # over TCP: where Apache connects from
     # The users' config page, e.g. https://svc.example.net/prc (empty = no config page).
     admin_base_url: str = ""
-    # Time zone of the times shown on the config page (IANA name); empty = the server's.
-    timezone: str = ""
-    # Who may use the config page: members of these CUCM access control groups,
-    # plus the CUCM accounts listed in admin_users. Read from CUCM every
-    # admin_refresh_seconds with Cisco PRC's own AXL account.
-    admin_groups: tuple[str, ...] = DEFAULT_ADMIN_GROUPS
-    admin_users: tuple[str, ...] = ()
-    admin_refresh_seconds: int = 60
 
 
 @dataclass(frozen=True)
@@ -112,24 +91,12 @@ class DatabaseConfig:
 @dataclass(frozen=True)
 class Config:
     path: Path
-    cucm: CucmConfig
     phones: PhonesConfig
     web: WebConfig
     database: DatabaseConfig
     notes: tuple[str, ...] = ()  # worth telling an administrator (an obsolete section, a setting ignored...)
     # Where each PAGE_SETTINGS value comes from: "database" (the config page) or "default".
     origins: Mapping[str, str] = field(default_factory=dict)
-
-    @property
-    def cucm_set(self) -> bool:
-        """CUCM's address and Cisco PRC's account there are set (its password is checked
-        apart: it is a secret). Without them the service starts in setup mode."""
-        return bool(self.cucm.publisher and self.cucm.api_user)
-
-    @property
-    def remote_set(self) -> bool:
-        """The remote control account is named (its password is checked apart: it is a secret)."""
-        return bool(self.phones.control_user)
 
 
 class _Section:
@@ -192,21 +159,12 @@ _HOSTNAME_RE = re.compile(
 )
 
 
-def _host(value: str, setting: str) -> str:
-    """A bare host name or IP address (no scheme, port, path or IPv6 zone)."""
-    if value and "%" not in value and parse_ip(value) is not None:
-        return value
-    if _HOSTNAME_RE.match(value):
-        return value
-    raise ConfigError(f"{setting}: {value!r} must be a host name or IP address, without scheme, port or path")
-
-
 def _admin_url(url: str) -> None:
     """https://, an ASCII host name or IP (browsers send IDN hosts in punycode),
     a valid port, no user name, query or fragment."""
     message = (
         "web.admin_base_url must be an https:// address such as https://host.example.net/prc "
-        "(users type their password on that page)"
+        "(the login's cookie is never sent over plain HTTP)"
     )
     if not re.match(r"^https://[^/?#\s@]+(/[^?#\s]*)?$", url):
         raise ConfigError(message)
@@ -241,37 +199,12 @@ def _web(web: _Section) -> WebConfig:
     admin_url = web.str("admin_base_url", "").rstrip("/")
     if admin_url:
         _admin_url(admin_url)
-    timezone = web.str("timezone", "")
-    if timezone:
-        try:
-            ZoneInfo(timezone)
-        except (ZoneInfoNotFoundError, ValueError):
-            raise ConfigError(
-                f"web.timezone: unknown time zone {timezone!r} (an IANA name such as Europe/Paris; "
-                "the system's time zone data must be installed)"
-            ) from None
-    groups = _names(web.str_list("admin_groups", list(DEFAULT_ADMIN_GROUPS)), "web.admin_groups")
-    users = _names(web.str_list("admin_users", []), "web.admin_users")
-    if admin_url and not groups and not users:
-        raise ConfigError(
-            "web.admin_groups and web.admin_users are both empty: nobody could log in to the config page"
-        )
-    admin_refresh = web.int("admin_refresh_seconds", 60, minimum=30)
-    if admin_refresh > MAX_REFRESH_SECONDS:
-        raise ConfigError(
-            f"web.admin_refresh_seconds must be at most {MAX_REFRESH_SECONDS}: without a read of the admin list "
-            f"for {ADMIN_MAX_AGE // 60} minutes, nobody is let in to the config page"
-        )
     return WebConfig(
         listen_host=host,
         listen_port=port,
         listen_socket=socket_path,
         trusted_proxies=frozenset(proxies),
         admin_base_url=admin_url,
-        timezone=timezone,
-        admin_groups=groups,
-        admin_users=users,
-        admin_refresh_seconds=admin_refresh,
     )
 
 
@@ -287,25 +220,9 @@ def _phones(phones: _Section) -> PhonesConfig:
     return PhonesConfig(control_user=user, live_view_seconds=seconds)
 
 
-def _names(values: tuple[str, ...], setting: str) -> tuple[str, ...]:
-    """CUCM group names or user IDs, without duplicates (compared ignoring case)."""
-    out: list[str] = []
-    for value in values:
-        problem = name_problem(value)
-        if problem is not None:
-            raise ConfigError(f"{setting}: {value!r}: {problem}")
-        if value.casefold() not in {v.casefold() for v in out}:
-            out.append(value)
-    return tuple(out)
-
-
 def setting_menu(key: str) -> str:
-    """The config page's menu entry that sets a PAGE_SETTINGS key ("cucm.publisher")."""
-    if key.startswith("cucm."):
-        return CUCM_MENU
-    if key.startswith("phones."):
-        return REMOTE_MENU
-    return ACCESS_MENU
+    """The config page's menu entry that sets a PAGE_SETTINGS key: one page has them all."""
+    return REMOTE_MENU
 
 
 def default_path() -> Path:
@@ -375,27 +292,12 @@ def parse(data: dict[str, Any], path: Path, overrides: Mapping[str, Any] | None 
     unknown = sorted(set(data) - set(SECTIONS) - set(OBSOLETE_SECTIONS))
     if unknown:
         raise ConfigError(f"unknown section or setting at top level: {', '.join(unknown)}")
-    cucm = _Section(data, "cucm")
     phones = _Section(data, "phones")
     web = _Section(data, "web")
     database = _Section(data, "database")
 
-    # Not set yet on a new install (setup mode: the config page's setup wizard sets them).
-    publisher = cucm.str("publisher", "")
-    if publisher:
-        publisher = _host(publisher, "cucm.publisher")
-    ca_pem = cucm.str("ca_pem", "")
-    if ca_pem and (len(ca_pem) > MAX_PEM or "-----BEGIN CERTIFICATE-----" not in ca_pem):
-        raise ConfigError("cucm.ca_pem must be one or more PEM certificates (-----BEGIN CERTIFICATE-----)")
-
     cfg = Config(
         path=path,
-        cucm=CucmConfig(
-            publisher=publisher,
-            api_user=cucm.str("api_user", ""),
-            axl_version=cucm.str("axl_version", "15.0"),
-            ca_pem=ca_pem,
-        ),
         phones=_phones(phones),
         web=_web(web),
         database=DatabaseConfig(path=Path(database.str("path", "/var/lib/cisco-prc/cisco-prc.db"))),
@@ -403,13 +305,8 @@ def parse(data: dict[str, Any], path: Path, overrides: Mapping[str, Any] | None 
         origins=origins,
     )
 
-    for section in (cucm, phones, web, database):
+    for section in (phones, web, database):
         extra = section.unknown_keys()
         if extra:
             raise ConfigError(f"unknown setting(s) in [{section._name}]: {', '.join(extra)}")
-    control = cfg.phones.control_user
-    if control and control.casefold() == cfg.cucm.api_user.casefold():
-        # Its password goes to the phones in clear (HTTP): never the AXL account's, which has roles.
-        raise ConfigError("phones.control_user must not be cucm.api_user: the remote control account's password "
-                          "crosses the network in clear; use an account without roles")
     return cfg

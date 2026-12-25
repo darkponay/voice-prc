@@ -11,7 +11,6 @@ import asyncio
 import logging
 import math
 import re
-import ssl
 import time
 from collections.abc import Callable
 from xml.etree.ElementTree import Element
@@ -57,8 +56,8 @@ class AuthGuard:
     Policy). Cisco PRC therefore adds at most one failure per 35 minutes, which
     cannot lock the account by itself, and it recovers on its own when the lock
     ends (e.g. after someone mistyped the account's password elsewhere: the
-    account may also be an admin's login). A changed password is another matter:
-    the secret is read at startup, so it needs the secret updated and a restart."""
+    account may also be an admin's login). A new password, set on Cisco Apps
+    Administration, has a guard of its own (clients.Guards): it is tried at once."""
 
     def __init__(self, retry_seconds: float = AUTH_RETRY_SECONDS, clock: Callable[[], float] = time.monotonic) -> None:
         self.refused: str | None = None
@@ -130,28 +129,6 @@ class CucmQueryTooLarge(CucmError):
 
 # Faults that mean "try again a bit later".
 _RETRYABLE_FAULTS = ("Exceeded allowed rate", "Maximum AXL Memory Allocation Consumed")
-
-
-def tls_context(ca_pem: str = "") -> ssl.SSLContext:
-    """TLS settings for talking to CUCM: the CA set on the config page (`ca_pem`, PEM text),
-    else the system's CAs.
-
-    Certificates and host names are always verified. CUCM's self-signed Tomcat
-    certificates often lack extensions that Python 3.13+ requires in strict mode,
-    so strict mode is turned off; the chain and host name checks stay on.
-    """
-    try:
-        if ca_pem:
-            ctx = ssl.create_default_context(cadata=ca_pem)
-            # CUCM's own certificate, trusted as such (not a CA's): a partial chain is enough.
-            ctx.verify_flags |= getattr(ssl, "VERIFY_X509_PARTIAL_CHAIN", 0)
-        else:
-            ctx = ssl.create_default_context()
-    except (OSError, ssl.SSLError, ValueError) as exc:
-        where = "the CA certificate set on the config page" if ca_pem else "the system's certificate authorities"
-        raise CucmError(f"cannot load {where}: {exc}") from None
-    ctx.verify_flags &= ~getattr(ssl, "VERIFY_X509_STRICT", 0)
-    return ctx
 
 
 def url_host(host: str) -> str:

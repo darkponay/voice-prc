@@ -2,14 +2,16 @@
 counts toward the account's lockout (the account may also be an admin's login)."""
 
 import asyncio
+import time
 
 import httpx
 import pytest
 
 from ciscoprc.cucm import soap
 from ciscoprc.cucm.axl import AxlClient
+from ciscoprc.cucm.clients import CucmClients
 from ciscoprc.secrets import SecretRefused
-from tests.test_web import make_state
+from tests.fakecucm import make_state
 
 
 def cucm_pair(handler):
@@ -94,21 +96,35 @@ def test_missing_role_is_not_a_refused_password():
     assert len(calls) == 2  # retried: the password was accepted
 
 
-def test_job_stops_on_refused_password_and_health_says_so(tmp_path):
-    state = make_state(tmp_path)
-    runs = []
+def test_a_job_pauses_on_a_refused_password_and_health_says_so(tmp_path):
+    """The job of a real State, with CUCM refusing the password: one request, then a pause."""
+    calls = []
 
-    class Refused(SecretRefused):  # a refusal with no safe time to try again
-        pass
+    def refuse(request):
+        calls.append(request.url.path)
+        return httpx.Response(401)
 
-    async def job():
-        runs.append(1)
-        raise Refused("the server refused the password of x")
+    def clients(settings, guard):
+        made = CucmClients(settings, guard)
+        made.axl = AxlClient(settings.publisher, settings.api_user, settings.password, guard=guard,
+                             transport=httpx.MockTransport(refuse))
+        return made
 
-    assert state.health()["ready"] is True
-    asyncio.run(asyncio.wait_for(state._every("x", 0.01, job), timeout=2))  # returns instead of looping
-    assert runs == [1]
-    assert state.jobs["x"]["stopped"] is True and "refused" in state.jobs["x"]["error"]
+    state = make_state(tmp_path, cucm=clients)
+
+    async def go():
+        job = asyncio.create_task(state._every("phones", 0.01, state.load_phones))
+        await asyncio.sleep(0.3)
+        job.cancel()
+        await asyncio.gather(job, return_exceptions=True)
+
+    asyncio.run(go())
+    assert calls == ["/axl/"]
+    info = state.jobs["phones"]
+    assert info["paused"] is True and "CUCM refuses the account cisco-apps-api or its password" in info["text"]
     health = state.health()
-    assert health["ready"] is False and health["stopped (password refused, restart needed)"] == ["x"]
+    assert health["ready"] is False
+    assert health["paused (CUCM refused the password, retried every 35 minutes)"] == ["phones"]
+    assert "Axl-Pa55word!" not in repr(health) + repr(state.jobs)
+    assert 34 * 60 < state.cucm_retry_at() - time.time() <= 35 * 60
     state.store.close()

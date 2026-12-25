@@ -1,19 +1,25 @@
 """The running service: data kept in memory, refreshed in the background, served over HTTP.
 
-Background jobs (each keeps the last good data if a refresh fails; if CUCM refuses
-its password, the jobs pause and soap.AuthGuard tries one request again every
+Background jobs (the ones that read CUCM keep the last good data if a refresh fails; if CUCM
+refuses the account's password, they pause and soap.AuthGuard tries one request again every
 35 minutes, so the account is never locked by Cisco PRC):
-- admins:        who may use the config page, from CUCM's access control groups
-                 (web.admin_refresh_seconds; only when the config page is on)
+- settings:      what cisco-apps shares with the applications of this host: CUCM's address and
+                 certificate, the CUCM account Cisco PRC reads it with, the time zone. The last
+                 ones are kept in the database, for a start without cisco-apps
 - phones:        the desk phones and the remote control account's Controlled Devices, by AXL
                  (cucm/phones.py, every PHONES_REFRESH_SECONDS; sooner on demand, see
                  reload_phones)
 - registrations: where each phone is registered and its IP address, by RisPort70 (one query
                  for all the phones, every REGISTRATIONS_SECONDS, once the phones are read)
 
-A job whose server cannot serve now (conditions.Unavailable) waits and tries again; a job
-that keeps failing is logged when it starts failing, when the failure changes, and then
-once an hour (LOG_REPEAT_SECONDS), never at every try.
+Nothing needs a restart. When cisco-apps' settings change (take_settings), new CUCM clients
+replace the old ones, which are closed at the end of the reads that use them (inuse.InUse), and
+the two jobs that read CUCM start again at once. The settings saved on the config page
+(apply_settings) do the same with the client that talks to the phones (remote.Remote.use).
+
+Until CUCM is set up on Cisco Apps Administration, the two jobs that read it wait
+(cucm.clients.CucmNotSet) and the pages say why. A job that keeps failing is logged when it starts
+failing, when the failure changes, and then once an hour (LOG_REPEAT_SECONDS), never at every try.
 """
 
 from __future__ import annotations
@@ -21,34 +27,39 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager, suppress
 from dataclasses import replace
 from typing import TYPE_CHECKING
 
+from ciscoapps_client import CiscoApps, Settings
 from starlette.applications import Starlette
 from starlette.exceptions import HTTPException
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 from starlette.routing import Route
 
-from ciscoprc.conditions import Unavailable
 from ciscoprc.config import Config
-from ciscoprc.cucm.admins import ADMIN_MAX_AGE, STALE, Admin, Admins, Stale, changes, load_admins
-from ciscoprc.cucm.axl import AxlClient
+from ciscoprc.config import parse as parse_settings
+from ciscoprc.cucm.clients import BAD_CERTIFICATE, CucmClients, CucmNotSet, Guards, connection, digest, missing
+from ciscoprc.cucm.explain import explain
+from ciscoprc.cucm.names import APPLICATION, END
 from ciscoprc.cucm.phones import (
-    APPLICATION,
-    END,
+    NO_ACCOUNT,
+    NOT_READ,
     PHONES_REFRESH_SECONDS,
     RELOAD_SECONDS,
     Inventory,
     account_kind,
+    account_problem,
     controlled_devices,
     load_inventory,
 )
-from ciscoprc.cucm.risport import Registration, RisClient
-from ciscoprc.cucm.soap import CucmAuthError
-from ciscoprc.remote import FailureBook, Remote
+from ciscoprc.cucm.risport import Registration
+from ciscoprc.cucm.soap import AUTH_RETRY_SECONDS
+from ciscoprc.inuse import InUse
+from ciscoprc.phone.client import PhoneClient
+from ciscoprc.remote import NOT_SET_UP, FailureBook, Remote
 from ciscoprc.secrets import SecretRefused
 from ciscoprc.store import Store
 
@@ -57,22 +68,50 @@ if TYPE_CHECKING:
 
 log = logging.getLogger(__name__)
 
-RESTART_EXIT = 75  # the exit status of a restart asked for by the config page (systemd restarts it)
+APP = "cisco-prc"  # its name for cisco-apps: its product file, system user and service
+REMOTE_PASSWORD = "remote_password"  # the secret: the remote control account's password (phones.control_user)
 RETRY_SECONDS = 30
-ADMIN_RELOAD_SECONDS = 10  # at most one on-demand read of the admin list this often
-MANY_ADMINS = 20  # more than this many admins is worth a warning (wrong group configured?)
 LOG_REPEAT_SECONDS = 3600  # a job failing the same way all along: logged again this often
 REGISTRATIONS_SECONDS = 60  # RisPort70: 15 queries a minute for the whole cluster; Cisco PRC uses 1
 # A registration older than this is not used to reach a phone (the phone may have moved since).
 REGISTRATION_MAX_AGE = 15 * 60
 
+# Why nothing is sent to the phones, whatever the phone (Remote.why).
+NO_PASSWORD = ("The remote control account's password is not set (System > Remote Control Settings): the screens and "
+               "keys cannot be used.")
+SAME_ACCOUNT = ("The remote control account, {user}, is also the CUCM account of this server's applications (Cisco Apps "
+                "Administration): Cisco PRC sends nothing with it, because the phones receive its password in clear. "
+                "Set an account with no roles on System > Remote Control Settings.")
 
-def refused_by(exc: SecretRefused) -> str | None:
-    """Which server refused Cisco PRC's password, for the job's status and /health: "cucm"
-    (None: another). By class, so that cucm/soap.py stays as Cisco PDM has it."""
-    if isinstance(exc, CucmAuthError):
-        return "cucm"
-    return None
+
+def kept_settings(store: Store) -> Settings:
+    """What cisco-apps last gave; before its first answer, or not readable any more: nothing."""
+    text = store.shared_settings()
+    try:
+        return Settings.load(text) if text else Settings()
+    except (ValueError, TypeError, AttributeError) as exc:
+        log.warning("cisco-apps' settings kept in the database are not readable (%s): asked again", exc)
+        return Settings()
+
+
+def remote_account(cfg: Config, store: Store, shared: Settings) -> tuple[str, str, str]:
+    """The remote control account and its password, or ("", "", why nothing may be sent to the phones)."""
+    user = cfg.phones.control_user
+    if not user:
+        return "", "", NOT_SET_UP
+    if user.casefold() == shared.api_user.casefold():
+        return "", "", SAME_ACCOUNT.format(user=user)
+    password = store.secret(REMOTE_PASSWORD)
+    return (user, password, "") if password else ("", "", NO_PASSWORD)
+
+
+def account_off(why: str, inventory: Inventory | None) -> str | None:
+    """Why no phone at all can be controlled: `why` nothing is sent (Remote.why, "" when it may be), or what is wrong
+    with the account in CUCM. None: nothing."""
+    problem = account_problem(inventory) if inventory is not None else None
+    if why in (NOT_SET_UP, NO_PASSWORD):  # what CUCM says of the account comes first, except for one never to be used
+        return problem or why
+    return why or problem
 
 
 class State:
@@ -81,18 +120,28 @@ class State:
         cfg: Config,
         *,
         store: Store,
-        axl: AxlClient | None = None,
-        ris: RisClient | None = None,
-        remote: Remote | None = None,
-        setup_mode: bool = False,
+        apps: CiscoApps,
+        clients: Callable[..., CucmClients] = CucmClients,
+        phones: Callable[[str, str], PhoneClient] = PhoneClient,
     ) -> None:
-        self.cfg = cfg
+        """`clients`, `phones`: what makes the clients of CUCM and of the phones (for tests)."""
+        self.cfg = cfg  # its page settings as saved now: see apply_settings
         self.store = store
-        self.axl = axl
-        self.ris = ris
-        self.remote = remote or Remote(None, book=FailureBook(store))  # no client: nothing is ever sent to a phone
-        if axl is not None:  # a phone refusing the account: CUCM is asked whether it still controls it
-            self.remote.still_controls = self.still_controls
+        self.apps = apps
+        self.shared = kept_settings(store)
+        self._make_clients = clients
+        self._make_phones = phones
+        self._changing = asyncio.Lock()  # one change of settings at a time
+        # The jobs that read CUCM, woken when the settings change: also during a pause.
+        self._wake = {"phones": asyncio.Event(), "registrations": asyncio.Event()}
+        # CUCM's clients; None: `cucm_missing` says why.
+        self._guards = Guards()
+        self.cucm, self.cucm_missing = self._new_clients()
+        self._connection = connection(self.shared) if self.shared.version else None  # what they are made of
+        user, password, why = remote_account(cfg, store, self.shared)
+        self._remote_key = digest(user, password)
+        self.remote = Remote(self._make_phones(user, password) if user else None, why=why, book=FailureBook(store),
+                             still_controls=self.still_controls)
         # The phones (cucm/phones.py) and their registrations (RisPort70), as last read; None:
         # never read yet. registrations: by phone, with when it was read (time.monotonic());
         # registrations_at: when RisPort70 last answered.
@@ -107,109 +156,119 @@ class State:
         # A job failing (not a refused password, not a server that cannot serve): what it failed
         # with, as (exception class, status), and when that was last logged (monotonic).
         self._failing: dict[str, tuple[tuple[str, object], float]] = {}
-        self.admins: Admins | None = None
-        self._admins_lock = asyncio.Lock()
-        self._admins_tried_at = -float("inf")  # end of the last read attempt, job or on demand (monotonic)
-        # Setup mode: CUCM is not set up yet (no address, account or password anywhere): no job
-        # runs, the config page opens the setup wizard.
-        self.setup_mode = setup_mode
-        # A restart asked for by the config page (settings changed): serve() then exits with
-        # RESTART_EXIT, and systemd starts the service again with the new settings.
-        self.restart_requested = False
-        self.on_restart: Callable[[], None] | None = None  # set by serve(): stops the HTTP server
-        self._group: asyncio.TaskGroup | None = None
 
-    # ----- loaders ------------------------------------------------------
+    # ----- the settings, applied at once ----------------------------------
 
-    async def load_admins(self) -> None:
-        """Read who may use the config page (one read at a time)."""
-        web = self.cfg.web
-        async with self._admins_lock:
+    def _new_clients(self) -> tuple[InUse[CucmClients] | None, str]:
+        """CUCM's clients with cisco-apps' settings as they are now, or (None, why there are none)."""
+        why = missing(self.shared)
+        if not why:
             try:
-                admins = await load_admins(self.axl, web.admin_groups, web.admin_users)
-            finally:
-                self._admins_tried_at = time.monotonic()
-            self._set_admins(admins)
+                return InUse(self._make_clients(self.shared, self._guards.of(self.shared))), ""
+            except (OSError, ValueError) as exc:  # ssl.SSLError is an OSError; cisco-apps checked it: not expected
+                why = BAD_CERTIFICATE.format(reason=exc)
+        return None, why
 
-    def _set_admins(self, admins: Admins) -> None:
-        old = self.admins
-        if old is None:
-            names = ", ".join(f"{a.userid} ({a.kind})" for a in admins) or "nobody"
-            log.info("admins: %d account(s) may use the config page: %s", len(admins), names)
+    async def take_settings(self, settings: Settings) -> None:
+        """cisco-apps' settings, at the start and each time they change. It is called again after an error: the
+        same settings a second time change nothing."""
+        async with self._changing:
+            old, self.shared = self.shared, settings
+            if connection(settings) != self._connection:
+                await self._replace_clients(settings.publisher.casefold() != old.publisher.casefold())
+            # cisco-apps' account may be the remote control account now, or no longer.
+            await self._replace_remote()
+            await asyncio.to_thread(self.store.keep_shared_settings, settings.dump())
+        log.info("cisco-apps' settings: CUCM publisher %s, account %s, time zone %s", settings.publisher or "not set yet",
+                 settings.api_user or "none", settings.timezone or "the server's")
+
+    async def _replace_clients(self, other_cucm: bool) -> None:
+        """New clients of CUCM, in one step for the pages and the jobs; the reads in progress end with the old ones."""
+        old, (self.cucm, self.cucm_missing) = self.cucm, self._new_clients()
+        self._connection = connection(self.shared)
+        if other_cucm:  # nothing goes to an address that another CUCM gave
+            self.inventory = None
+            self._inventory_read.clear()
+            self.registrations, self.registrations_at = {}, None
+            self.jobs.clear()
+        self._wake_jobs()
+        if old is not None:
+            await old.retire()
+
+    async def apply_settings(self) -> None:
+        """The settings saved on the config page, at once. Raises ConfigError, StoreError or sqlite3.Error: the
+        ones before then stay."""
+        async with self._changing:
+            fresh = parse_settings({}, self.cfg.path, await asyncio.to_thread(self.store.settings))
+            before = self.cfg.phones.control_user
+            self.cfg = replace(self.cfg, phones=fresh.phones, origins=fresh.origins)
+            user = fresh.phones.control_user
+            if user != before and self.inventory is not None:
+                # Which phones it controls is read again; until then, none.
+                self.inventory = replace(self.inventory, account=user, kind=NOT_READ if user else NO_ACCOUNT,
+                                         controlled=frozenset())
+                self._wake_jobs("phones")
+            await self._replace_remote()
+
+    async def _replace_remote(self) -> None:
+        """The phones' client, with the remote control account and its password as saved now."""
+        user, password, why = await asyncio.to_thread(remote_account, self.cfg, self.store, self.shared)
+        key = digest(user, password)
+        if key == self._remote_key and why == self.remote.why:
+            return
+        await self.remote.use(self._make_phones(user, password) if user else None, why)
+        self._remote_key = key
+        if why:
+            log.warning("remote control is off: %s", why)
         else:
-            change = changes(old, admins)
-            if change:
-                log.info("admins: %s", change)
-        for note in admins.notes:
-            if old is None or note not in old.notes:
-                log.warning("admins: %s", note)
-        if len(admins) > MANY_ADMINS and (old is None or len(old) <= MANY_ADMINS):
-            log.warning("admins: %d accounts may use the config page: is web.admin_groups right?", len(admins))
-        self.admins = admins
+            log.info("remote control: the account %s is in use", user)
 
-    def admin(self, userid: str, kind: str | None = None) -> Admin | Stale | None:
-        """The admin with this user ID (and kind), None if the account is not one,
-        or STALE when the list was never read or is older than ADMIN_MAX_AGE."""
-        admins = self.admins
-        if admins is None or time.monotonic() - admins.loaded_at > ADMIN_MAX_AGE:
-            return STALE
-        admin = admins.get(userid)
-        if admin is None or (kind is not None and admin.kind != kind):
-            return None
-        return admin
+    def remote_accepted(self, user: str, password: str) -> None:
+        """CUCM has just accepted this account in a test (“Test Account”): if it is the one in use, its pause ends."""
+        if digest(user, password) == self._remote_key:
+            self.remote.lift_pause()
 
-    def find_admin(self, typed: str) -> Admin | Stale | None:
-        """The admin a login name designates (its full CUCM user ID, see Admins.get), None
-        if it is not one, or STALE when the list was never read or is older than ADMIN_MAX_AGE."""
-        admins = self.admins
-        if admins is None or time.monotonic() - admins.loaded_at > ADMIN_MAX_AGE:
-            return STALE
-        return admins.get(typed)
+    def _wake_jobs(self, *names: str) -> None:
+        for name in names or self._wake:
+            self._wake[name].set()
+
+    @asynccontextmanager
+    async def cucm_in_use(self) -> AsyncIterator[CucmClients]:
+        """CUCM's clients for one read, from its start to its end: they are not closed meanwhile. Raises CucmNotSet."""
+        if self.cucm is None:
+            raise CucmNotSet(self.cucm_missing)
+        async with self.cucm.use() as cucm:
+            yield cucm
 
     def cucm_retry_at(self) -> float | None:
-        """While CUCM refuses Cisco PRC's own password: when one request will try
+        """While CUCM refuses the password of cisco-apps' account: when one request will try
         again (time.time() scale). None when CUCM accepts it."""
-        retry_in = getattr(self.axl, "auth_retry_in", lambda: None)()
+        retry_in = None if self.cucm is None else self.cucm.thing.guard.retry_in()
         return None if retry_in is None else time.time() + retry_in
 
-    def admins_age(self) -> float | None:
-        """Seconds since the admin list was read, None if never."""
-        return None if self.admins is None else time.monotonic() - self.admins.loaded_at
-
-    async def reload_admins(self) -> None:
-        """Read the admin list again now, e.g. for a login name that is not in it,
-        so that someone just added in CUCM need not wait for the next read.
-        A read already running (this one's or the job's) is waited for and its
-        result used, even if it failed; a read attempted less than
-        ADMIN_RELOAD_SECONDS ago is not repeated. Errors keep the old list."""
-        if self.axl is None:
-            return
-        web = self.cfg.web
-        arrived = time.monotonic()
-        async with self._admins_lock:  # callers that arrive together wait for one read
-            if self._admins_tried_at >= arrived:  # a read ended while this caller waited
-                return
-            if time.monotonic() - self._admins_tried_at < ADMIN_RELOAD_SECONDS:
-                return
-            try:
-                admins = await load_admins(self.axl, web.admin_groups, web.admin_users)
-            except Exception as exc:
-                log.warning("admins: reading the list again failed: %s", exc)
-                return
-            finally:
-                self._admins_tried_at = time.monotonic()
-            self._set_admins(admins)
+    def explain(self, exc: Exception, doing: str) -> str:
+        """What a failed read of CUCM means, for the pages (cucm/explain.py)."""
+        return explain(exc, doing, host=self.shared.publisher, user=self.shared.api_user, version=self.shared.axl_version)
 
     # ----- the phones ------------------------------------------------------
 
     async def load_phones(self) -> None:
         """Read the desk phones and the remote control account's Controlled Devices (one read at a time)."""
         async with self._inventory_lock:
-            try:
-                inventory = await load_inventory(self.axl, self.cfg.phones.control_user)
-            finally:
-                self._inventory_tried_at = time.monotonic()
+            self._wake["phones"].clear()  # it reads with the settings as they are now
+            await self._read_phones()
+
+    async def _read_phones(self) -> None:
+        user, publisher = self.cfg.phones.control_user, self.shared.publisher
+        try:
+            async with self.cucm_in_use() as cucm:
+                inventory = await load_inventory(cucm.axl, user)
+        finally:
+            self._inventory_tried_at = time.monotonic()
+        if (user, publisher) == (self.cfg.phones.control_user, self.shared.publisher):
             self._set_inventory(inventory)
+        else:  # another account or another CUCM meanwhile: the job, woken by the change, reads again
+            log.info("phones: what was just read is dropped, the settings changed meanwhile")
 
     def _set_inventory(self, inventory: Inventory) -> None:
         old = self.inventory
@@ -224,35 +283,35 @@ class State:
         """Read the phones again now (a phone just added, or just associated with the remote control
         account), at most once every RELOAD_SECONDS. A read already running is waited for. Errors
         keep the old list."""
-        if self.axl is None:
+        if self.cucm is None:
             return
         arrived = time.monotonic()
         async with self._inventory_lock:
             if self._inventory_tried_at >= arrived or time.monotonic() - self._inventory_tried_at < RELOAD_SECONDS:
                 return
             try:
-                inventory = await load_inventory(self.axl, self.cfg.phones.control_user)
+                await self._read_phones()
             except Exception as exc:
                 log.warning("phones: reading them again failed: %s", exc)
-                return
-            finally:
-                self._inventory_tried_at = time.monotonic()
-            self._set_inventory(inventory)
 
     async def load_registrations(self) -> None:
         """Where every phone of the inventory is registered, in one RisPort70 query (per 2000 phones).
         A phone missing from a partial answer (a node did not answer) keeps its older registration,
         until it is REGISTRATION_MAX_AGE old; an older record never replaces a newer one."""
         await self._inventory_read.wait()
-        inventory = self.inventory
-        if inventory is None or self.ris is None:
+        self._wake["registrations"].clear()  # it reads with the settings as they are now
+        inventory, publisher = self.inventory, self.shared.publisher
+        if inventory is None:
             return
         names = [phone.name for phone in inventory.phones.values()]
         started = time.monotonic()
         if not names:
             self.registrations, self.registrations_at = {}, started
             return
-        selection = await self.ris.select(names)
+        async with self.cucm_in_use() as cucm:
+            selection = await cucm.ris.select(names)
+        if publisher != self.shared.publisher:
+            return  # the phones of another CUCM: the job was woken by the change
         problems = tuple(selection.problems)
         if problems != self._registration_problems:  # logged when they change, not every minute
             for problem in problems:
@@ -279,14 +338,17 @@ class State:
 
     async def still_controls(self, phone: str) -> bool | None:
         """After a phone refused the remote control account: does the account still control it in
-        CUCM? Read now (AXL, Cisco PRC's own account: no password of the remote control account
+        CUCM? Read now (AXL, cisco-apps' account: no password of the remote control account
         is sent); the inventory follows. None: AXL could not say."""
-        user = self.cfg.phones.control_user
-        if self.axl is None or not user:
+        user, publisher = self.cfg.phones.control_user, self.shared.publisher
+        if self.cucm is None or not user:
             return None
-        kind = await account_kind(self.axl, user)
-        controlled = frozenset(await controlled_devices(self.axl, user, kind)) if kind in (APPLICATION, END) \
-            else frozenset()
+        async with self.cucm_in_use() as cucm:
+            kind = await account_kind(cucm.axl, user)
+            controlled = frozenset(await controlled_devices(cucm.axl, user, kind)) if kind in (APPLICATION, END) \
+                else frozenset()
+        if (user, publisher) != (self.cfg.phones.control_user, self.shared.publisher):
+            return None  # the answer is about the settings before
         inventory = self.inventory
         if inventory is not None and (inventory.kind != kind or inventory.controlled != controlled):
             self._set_inventory(replace(inventory, kind=kind, controlled=controlled))
@@ -300,144 +362,104 @@ class State:
 
     # ----- background jobs ----------------------------------------------
 
-    def request_restart(self) -> bool:
-        """Restart the service (settings saved on the config page): it stops serving and exits
-        with RESTART_EXIT; systemd starts it again. False when nothing can restart it here."""
-        if self.on_restart is None:
-            return False
-        self.restart_requested = True
-        log.warning("restarting: settings were changed on the config page")
-        self.on_restart()
-        return True
-
     async def run(self) -> None:
-        """Run the refresh jobs until cancelled. In setup mode, none (each of them needs CUCM)."""
-        if self.setup_mode:
-            return
+        """Run the jobs until cancelled."""
         async with asyncio.TaskGroup() as group:
-            self._group = group
-            if self.axl is not None and self.cfg.web.admin_base_url:
-                group.create_task(self._every("admins", self.cfg.web.admin_refresh_seconds, self.load_admins))
-            if self.axl is not None:
-                group.create_task(self._every("phones", PHONES_REFRESH_SECONDS, self.load_phones))
-            if self.ris is not None:
-                group.create_task(self._every("registrations", REGISTRATIONS_SECONDS, self.load_registrations))
+            group.create_task(self.apps.watch(self.take_settings, self.shared if self.shared.version else None))
+            group.create_task(self._every("phones", PHONES_REFRESH_SECONDS, self.load_phones))
+            group.create_task(self._every("registrations", REGISTRATIONS_SECONDS, self.load_registrations))
 
-    def _job_info(self, name: str, *drop: str) -> dict[str, object]:
-        """A job's status as it is, less the marks of another outcome (`drop`)."""
-        return {k: v for k, v in self.jobs.get(name, {}).items() if k not in drop}
-
-    async def _every(
-        self, name: str, seconds: float, job: Callable[[], Awaitable[None]], wake: asyncio.Event | None = None,
-        wake_paused: bool = False,
-    ) -> None:
-        """Run `job` every `seconds` (sooner when `wake` is set). `wake_paused`: also during a
-        pause after a refused password, or while a server cannot serve."""
+    async def _every(self, name: str, seconds: float, job: Callable[[], Awaitable[None]]) -> None:
+        """Run `job` every `seconds`; at once when the settings changed (_wake_jobs), whatever it was waiting for."""
+        wake = self._wake.setdefault(name, asyncio.Event())
         while True:
-            started = time.monotonic()
-            try:
-                await job()
-            except asyncio.CancelledError:
-                raise
-            except SecretRefused as exc:
-                self._failing.pop(name, None)
-                info = self._job_info(name, "waiting", "reason", "failures")
-                retry_in = getattr(exc, "retry_in", None)
-                if retry_in is None:  # no safe time to try again: retrying would only lock the account
-                    log.error("%s refresh stopped until the service restarts: %s", name, exc)
-                    self.jobs[name] = {
-                        **info, "error": str(exc), "failed_at": time.time(), "stopped": True,
-                        "refused_by": refused_by(exc),
-                    }
-                    return
-                # CUCM: soap.AuthGuard sends one request again after its pause.
-                if not info.get("paused"):
-                    log.error("%s refresh paused: %s", name, exc)
-                self.jobs[name] = {
-                    **info, "error": str(exc), "failed_at": time.time(), "paused": True, "refused_by": refused_by(exc)
-                }
-                if wake is not None and wake_paused:
-                    with suppress(TimeoutError):
-                        await asyncio.wait_for(wake.wait(), max(retry_in, 1.0))
-                    wake.clear()
-                else:
-                    await asyncio.sleep(max(retry_in, 1.0))
-                continue
-            except Unavailable as exc:  # the server cannot serve now: nothing is wrong with this job
-                self._failing.pop(name, None)
-                old = self.jobs.get(name, {})
-                if not old.get("waiting") or old.get("reason") != exc.reason:
-                    log.warning("%s refresh waiting: %s", name, exc.reason)
-                info = self._job_info(name, "paused", "refused_by", "error", "failures")
-                self.jobs[name] = {**info, "waiting": True, "reason": exc.reason, "failed_at": time.time()}
-                if wake is not None and wake_paused:
-                    with suppress(TimeoutError):
-                        await asyncio.wait_for(wake.wait(), max(exc.retry_in, 1.0))
-                    wake.clear()
-                else:
-                    await asyncio.sleep(max(exc.retry_in, 1.0))
-                continue
-            except Exception as exc:  # keep the last good data and try again
-                # Not a refused password (any more), not waiting: neither "paused" nor "waiting".
-                info = self._job_info(name, "paused", "refused_by", "waiting", "reason")
-                failures = int(info.get("failures", 0)) + 1
-                # The same failure is told by its class and status, not its text: texts carry
-                # numbers that change at every try (timings, retry delays).
-                key = (type(exc).__name__, getattr(exc, "status", None))
-                logged = self._failing.get(name)
-                now = time.monotonic()
-                if logged is None or logged[0] != key:
-                    log.warning("%s refresh failed: %s", name, exc)
-                    self._failing[name] = (key, now)
-                elif now - logged[1] >= LOG_REPEAT_SECONDS:
-                    log.warning("%s refresh still failing (%d times): %s", name, failures, exc)
-                    self._failing[name] = (key, now)
-                self.jobs[name] = {**info, "error": str(exc), "failed_at": time.time(), "failures": failures}
-                await asyncio.sleep(min(seconds, RETRY_SECONDS))
-                continue
-            if self.jobs.get(name, {}).get("waiting"):
+            wake.clear()  # before the job: a change while it runs makes it run again
+            wait = await self._once(name, seconds, job)
+            with suppress(TimeoutError):
+                await asyncio.wait_for(wake.wait(), wait)
+
+    async def _once(self, name: str, seconds: float, job: Callable[[], Awaitable[None]]) -> float | None:
+        """Run `job` and keep its status (self.jobs[name]). Returns the seconds before the next run, None: only once
+        the settings changed."""
+        started = time.monotonic()
+        problem: Exception | None = None
+        try:
+            await job()
+        except Exception as exc:
+            problem = exc
+        if self._wake[name].is_set():  # the settings changed while it ran: how it ended says nothing about the new ones
+            return 0
+        old = self.jobs.get(name, {})
+        if problem is None:
+            if old.get("waiting"):
                 log.info("%s refresh works again", name)
             self._failing.pop(name, None)
             self.jobs[name] = {"ok_at": time.time(), "seconds": round(time.monotonic() - started, 2)}
-            if wake is None:
-                await asyncio.sleep(seconds)
-            else:
-                with suppress(TimeoutError):
-                    await asyncio.wait_for(wake.wait(), seconds)
-                wake.clear()
+            return seconds
+        if isinstance(problem, CucmNotSet):  # nothing is wrong with this job
+            self._failing.pop(name, None)
+            if old.get("reason") != str(problem):
+                log.warning("%s refresh waiting: %s", name, problem)
+            self.jobs[name] = {"waiting": True, "reason": str(problem)}
+            return None
+        status = {**self._last_good(old), "error": str(problem), "text": self.explain(problem, name),
+                  "failed_at": time.time()}
+        if isinstance(problem, SecretRefused):  # soap.AuthGuard lets one request try again after its pause
+            self._failing.pop(name, None)
+            if not old.get("paused"):
+                log.error("%s refresh paused: %s", name, problem)
+            self.jobs[name] = {**status, "paused": True}
+            retry_in = getattr(problem, "retry_in", None)
+            return max(AUTH_RETRY_SECONDS if retry_in is None else retry_in, 1.0)
+        # Anything else: keep the last good data and try again soon.
+        failures = int(old.get("failures", 0)) + 1
+        self.jobs[name] = {**status, "failures": failures}
+        # The same failure is told by its class and status, not its text: texts carry
+        # numbers that change at every try (timings, retry delays).
+        key = (type(problem).__name__, getattr(problem, "status", None))
+        logged = self._failing.get(name)
+        now = time.monotonic()
+        if logged is None or logged[0] != key:
+            log.warning("%s refresh failed: %s", name, problem)
+            self._failing[name] = (key, now)
+        elif now - logged[1] >= LOG_REPEAT_SECONDS:
+            log.warning("%s refresh still failing (%d times): %s", name, failures, problem)
+            self._failing[name] = (key, now)
+        return min(seconds, RETRY_SECONDS)
+
+    @staticmethod
+    def _last_good(status: dict[str, object]) -> dict[str, object]:
+        """When the job last worked, for its status after a failure."""
+        return {k: v for k, v in status.items() if k in ("ok_at", "seconds")}
 
     async def aclose(self) -> None:
-        for client in (self.axl, self.ris, self.remote):
-            if client is not None:
-                await client.aclose()
+        if self.cucm is not None:
+            await self.cucm.thing.aclose()
+        await self.remote.aclose()
+        await self.apps.aclose()
         await asyncio.to_thread(self.store.close)
 
     def health(self) -> dict[str, object]:
+        """Ready: the pages can be opened, and the phones shown."""
         now = time.time()
         jobs = {
-            name: {k: (round(now - v) if k.endswith("_at") else v) for k, v in info.items()}
+            name: {k: (round(now - v) if k.endswith("_at") else v) for k, v in info.items() if k != "text"}
             for name, info in self.jobs.items()
         }
-        # Listed by who refused the password (refused_by) and by "waiting", not by the jobs' names.
-        stopped = sorted(name for name, info in self.jobs.items() if info.get("stopped"))
-        paused = {name: info.get("refused_by") for name, info in self.jobs.items() if info.get("paused")}
-        waiting = sorted(name for name, info in self.jobs.items() if info.get("waiting"))
+        paused = sorted(name for name, info in self.jobs.items() if info.get("paused"))
+        answering = self.apps.answering
         ready = (
-            not self.setup_mode
-            and not stopped
+            answering is True
+            and self.cucm is not None
             and not paused
-            and not waiting
-            and (self.axl is None or self.inventory is not None)  # the phones were read
-            and (self.ris is None or not (self.inventory and self.inventory.phones)
-                 or self.registrations_at is not None)  # and where they are registered
+            and self.inventory is not None  # the phones were read
+            and (not self.inventory.phones or self.registrations_at is not None)  # and where they are registered
         )
         return {
             "ready": ready,
-            "setup_mode": self.setup_mode,
-            "stopped (password refused, restart needed)": stopped,
-            "paused (CUCM refused the password, retried every 35 minutes)": sorted(
-                name for name, by in paused.items() if by == "cucm"),
-            "admins": None if self.admins is None else len(self.admins),
+            "login (cisco-apps)": "not asked yet" if answering is None else "answers" if answering else "does not answer",
+            "CUCM": self.cucm_missing or "set up",
+            "paused (CUCM refused the password, retried every 35 minutes)": paused,
             "phones": None if self.inventory is None else len(self.inventory.phones),
             "phones controlled": None if self.inventory is None else self.inventory.controlled_phones,
             "remote control paused (CUCM refused the account, minutes left)": (

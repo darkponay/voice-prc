@@ -9,40 +9,29 @@ EXAMPLE = Path(__file__).resolve().parents[1] / "config.example.toml"
 
 def test_example_config_loads():
     """The example is the bootstrap file only: every other setting has its default until it is
-    set on the config page (the setup wizard sets CUCM)."""
+    set on the config page."""
     cfg = config.load(EXAMPLE)
     assert cfg.notes == ()
     assert set(cfg.origins.values()) == {"default"}
-    assert not cfg.cucm_set and cfg.cucm.axl_version == "15.0" and cfg.cucm.ca_pem == ""
-    assert cfg.web.admin_groups == ("Standard CCM Super Users",) and cfg.web.admin_refresh_seconds == 60
+    assert cfg.phones.control_user == "" and cfg.phones.live_view_seconds == 3
     assert cfg.web.admin_base_url == "https://svc.example.net/prc"
     assert cfg.web.listen_socket == "/run/cisco-prc/http.sock" and cfg.web.listen_port == 8087
     assert str(cfg.database.path).replace("\\", "/") == "/var/lib/cisco-prc/cisco-prc.db"
-    set_up = config.load(EXAMPLE, {"cucm.publisher": "cucm-pub.example.net", "cucm.api_user": "x"})
-    assert set_up.cucm_set and set_up.cucm.publisher == "cucm-pub.example.net"
-
-
-MINIMAL = {"cucm.publisher": "p", "cucm.api_user": "x"}  # as set on the config page
 
 
 def _load(tmp_path, text="", settings=None):
     """The bootstrap file `text`, with the config page's `settings` (the database's)."""
     path = tmp_path / "c.toml"
     path.write_text(text, encoding="utf-8")
-    return config.load(path, {**MINIMAL, **(settings or {})})
+    return config.load(path, settings or {})
 
 
 def test_bad_values(tmp_path):
     def load(settings=None, text=""):
         return _load(tmp_path, text, settings)
 
-    # Not set yet (a new install): setup mode, the config page's wizard sets it.
-    path = tmp_path / "c.toml"
-    path.write_text("", encoding="utf-8")
-    unset = config.load(path, {"cucm.api_user": "x"})
-    assert unset.cucm.publisher == "" and not unset.cucm_set
-    with pytest.raises(config.ConfigError, match="unknown setting.*api_usr"):
-        load(text='[cucm]\napi_usr = "x"\n')  # typo must not fall back to the default
+    with pytest.raises(config.ConfigError, match="unknown setting.*listen_prt"):
+        load(text='[web]\nlisten_prt = 1\n')  # typo must not fall back to the default
     with pytest.raises(config.ConfigError, match="unknown section.*stalwart"):
         load(text='[stalwart]\nurl = "x"\n')
     with pytest.raises(config.ConfigError, match=r"unknown setting\(s\) in \[phones\]: language"):
@@ -64,16 +53,18 @@ def test_trusted_proxies_are_normalized(tmp_path):
         _load(tmp_path, '[web]\ntrusted_proxies = ["apache"]\n')
 
 
-def test_host_names_are_checked(tmp_path):
-    def load(publisher):
-        return _load(tmp_path, settings={"cucm.publisher": publisher})
+def test_the_config_pages_address_is_checked(tmp_path):
+    def load(url):
+        return _load(tmp_path, f'[web]\nadmin_base_url = "{url}"\n').web.admin_base_url
 
-    assert load("cucm-pub.example.net").cucm.publisher == "cucm-pub.example.net"
-    assert load("fd00::10").cucm.publisher == "fd00::10"
-    assert not load("").cucm_set  # empty: not set (setup mode)
-    for bad in ("cucm.example.net:8443", "https://cucm.example.net", "cucm/axl"):
-        with pytest.raises(config.ConfigError, match="host name or IP address"):
+    assert load("https://svc.example.net/prc/") == "https://svc.example.net/prc"
+    assert load("https://[fd00::10]:8443/prc") == "https://[fd00::10]:8443/prc"
+    for bad in ("http://svc.example.net/prc", "https://user@svc.example.net/prc", "https://svc.example.net/prc?x=1",
+                "https://svc_1.example.net/prc", "https://svc.example.net:99999/prc", "svc.example.net"):
+        with pytest.raises(config.ConfigError, match="must be an https:// address"):
             load(bad)
+    with pytest.raises(config.ConfigError, match="punycode"):
+        load("https://été.example.net/prc")
 
 
 def test_ipv6_publisher_url_is_bracketed():
@@ -89,16 +80,27 @@ def test_web_checks(tmp_path):
         _load(tmp_path, '[web]\nlisten_socket = "http.sock"\n')
 
 
-def test_no_section_or_setting_is_obsolete_yet(tmp_path):
-    """Cisco PRC's first version: no section or setting of an older version to accept and
-    ignore (the mechanism is Cisco PDM's), so Cisco PDM's own sections are unknown ones."""
-    assert config.OBSOLETE_SECTIONS == {} and config.OLD_SETTINGS == {}
-    assert _load(tmp_path).notes == ()
+def test_what_cisco_apps_sets_now_is_ignored_in_the_file_and_said(tmp_path):
+    """The settings of version 0.1 that every application shares now: the file does not stop the service."""
+    cfg = _load(tmp_path, """[cucm]
+publisher = "bad:8443"
+anything = 1
+
+[web]
+admin_base_url = "https://svc.example.net/prc"
+timezone = "Mars/Olympus"
+admin_users = ["bjones"]
+""")
+    assert cfg.web.admin_base_url == "https://svc.example.net/prc"
+    where = "set on Cisco Apps Administration, for every application of this server"
+    assert len(cfg.notes) == 3 and all(where in note and "Remove it from config.toml." in note for note in cfg.notes)
+    assert any("[cucm] section: ignored" in note for note in cfg.notes)
+    assert any("web.timezone = " in note for note in cfg.notes) and any("web.admin_users = " in note for note in cfg.notes)
     for text in ("[ad]\n", "[general]\n", "[[stalwart]]\n", "[adx]\n"):
         with pytest.raises(config.ConfigError, match="unknown section"):
             _load(tmp_path, text)
-    with pytest.raises(config.ConfigError, match="unknown setting.*ca_file"):
-        _load(tmp_path, '[cucm]\nca_file = "/etc/cisco-prc/cucm-ca.pem"\n')
+    with pytest.raises(config.ConfigError, match="may not set: cucm.publisher"):  # nor from the database
+        _load(tmp_path, settings={"cucm.publisher": "x"})
 
 
 # A bootstrap file as the installer writes it on a real host (every page setting is in its database).
@@ -114,15 +116,12 @@ admin_base_url = "https://svc.example.net/prc"
 """
 
 # A file that also sets page settings (written by hand).
-PAGES = """[cucm]
-publisher = "old-pub.example.net"
-api_user = "old-api"
-axl_version = "12.5"
+PAGES = """[phones]
+control_user = "old-remote"
+live_view_seconds = 12
 
 [web]
 admin_base_url = "https://svc.example.net/prc"
-timezone = "Europe/Paris"
-admin_users = ["bjones"]
 """
 
 
@@ -134,9 +133,9 @@ def test_the_installers_bootstrap_file_loads_with_no_note(tmp_path):
     assert cfg.web.listen_socket == "/run/cisco-prc/http.sock"
     assert cfg.web.admin_base_url == "https://svc.example.net/prc"
     assert str(cfg.database.path).replace("\\", "/") == "/var/lib/cisco-prc/cisco-prc.db"
-    settings = {"cucm.publisher": "cucm-pub.example.net", "cucm.api_user": "axluser"}
+    settings = {"phones.control_user": "cisco-prc-remote", "phones.live_view_seconds": 5}
     cfg = config.load(path, settings)
-    assert cfg.notes == () and cfg.cucm_set and cfg.cucm.publisher == "cucm-pub.example.net"
+    assert cfg.notes == () and cfg.phones.control_user == "cisco-prc-remote"
     assert {k for k, v in cfg.origins.items() if v == "database"} == set(settings)
 
 
@@ -147,48 +146,44 @@ def test_page_settings_in_the_file_are_ignored_and_reported(tmp_path):
     path = tmp_path / "config.toml"
     path.write_text(PAGES, encoding="utf-8")
     cfg = config.load(path)
-    assert not cfg.cucm_set and cfg.cucm.publisher == "" and cfg.cucm.api_user == ""
-    assert cfg.cucm.axl_version == "15.0" and cfg.web.timezone == "" and cfg.web.admin_users == ()
+    assert cfg.phones.control_user == "" and cfg.phones.live_view_seconds == 3
     assert set(cfg.origins.values()) == {"default"}
     assert cfg.web.admin_base_url == "https://svc.example.net/prc"  # a bootstrap setting: read
     assert cfg.notes == (
-        "config.toml still sets cucm.publisher, cucm.api_user, cucm.axl_version, web.timezone, web.admin_users: "
-        "ignored, they are set on the config page only (System > CUCM Settings; System > Configuration Site "
-        "Access). Remove them from config.toml (set them there first if they are not set yet).",)
+        "config.toml still sets phones.control_user, phones.live_view_seconds: ignored, they are set on the config page "
+        "only (System > Remote Control Settings). Remove them from config.toml (set them there first if they are not set "
+        "yet).",)
 
     # The database's values are used, the file's never.
-    cfg = config.load(path, {"cucm.publisher": "pub.example.net", "cucm.api_user": "api", "web.timezone": "UTC"})
-    assert cfg.cucm.publisher == "pub.example.net" and cfg.cucm.api_user == "api" and cfg.web.timezone == "UTC"
-    assert cfg.origins["cucm.publisher"] == "database" and cfg.origins["web.admin_users"] == "default"
-    assert cfg.cucm.axl_version == "15.0" and cfg.web.admin_users == () and len(cfg.notes) == 1
+    cfg = config.load(path, {"phones.control_user": "cisco-prc-remote"})
+    assert cfg.phones.control_user == "cisco-prc-remote" and cfg.phones.live_view_seconds == 3 and len(cfg.notes) == 1
+    assert cfg.origins["phones.control_user"] == "database" and cfg.origins["phones.live_view_seconds"] == "default"
 
     # Ignored values are not checked either; one page setting alone gets its own wording.
-    path.write_text('[cucm]\npublisher = "bad:8443"\n', encoding="utf-8")
+    path.write_text("[phones]\nlive_view_seconds = 999\n", encoding="utf-8")
     assert config.load(path).notes == (
-        "config.toml still sets cucm.publisher: ignored, it is set on the config page only (System > CUCM "
-        "Settings). Remove it from config.toml (set it there first if it is not set yet).",)
+        "config.toml still sets phones.live_view_seconds: ignored, it is set on the config page only (System > Remote "
+        "Control Settings). Remove it from config.toml (set it there first if it is not set yet).",)
 
     # A misspelled or unknown key is still refused.
-    for typo in (PAGES.replace("timezone =", "time_zone ="), PAGES.replace("api_user =", "api_users =")):
+    for typo in (PAGES.replace("control_user =", "control_users ="), PAGES.replace("live_view_seconds =", "live_view =")):
         path.write_text(typo, encoding="utf-8")
         with pytest.raises(config.ConfigError, match="unknown setting"):
             config.load(path)
 
 
 def test_the_remote_control_settings(tmp_path):
-    """phones.control_user: a CUCM user ID (empty: remote control off), never the AXL account,
-    whose password must not cross the network in clear; phones.live_view_seconds: 2 to 60."""
-    base = {"cucm.publisher": "cucm-pub.example.net", "cucm.api_user": "cisco-prc-api"}
-    off = _load(tmp_path, settings=base)
-    assert off.phones.control_user == "" and not off.remote_set and off.phones.live_view_seconds == 3
-    on = _load(tmp_path, settings={**base, "phones.control_user": "cisco-prc-remote", "phones.live_view_seconds": 5})
-    assert on.remote_set and on.phones.control_user == "cisco-prc-remote" and on.phones.live_view_seconds == 5
+    """phones.control_user: a CUCM user ID (empty: remote control off); phones.live_view_seconds: 2 to 60. (That it is
+    not cisco-apps' own CUCM account: tests/test_shared_settings.py, cisco-apps may change its account at any time.)"""
+    off = _load(tmp_path)
+    assert off.phones.control_user == "" and off.phones.live_view_seconds == 3
+    on = _load(tmp_path, settings={"phones.control_user": "cisco-prc-remote", "phones.live_view_seconds": 5})
+    assert on.phones.control_user == "cisco-prc-remote" and on.phones.live_view_seconds == 5
     assert on.origins["phones.control_user"] == "database"
     assert config.setting_menu("phones.control_user") == config.REMOTE_MENU == "System > Remote Control Settings"
-    for bad, match in (("svc:remote", "no “:”"), ('re"mote', "phones.control_user"),
-                       ("CISCO-PRC-API", "must not be cucm.api_user")):
+    for bad, match in (("svc:remote", "no “:”"), ('re"mote', "phones.control_user")):
         with pytest.raises(config.ConfigError, match=match):
-            _load(tmp_path, settings={**base, "phones.control_user": bad})
+            _load(tmp_path, settings={"phones.control_user": bad})
     for seconds in (1, 61):
         with pytest.raises(config.ConfigError, match="live_view_seconds"):
-            _load(tmp_path, settings={**base, "phones.live_view_seconds": seconds})
+            _load(tmp_path, settings={"phones.live_view_seconds": seconds})

@@ -45,8 +45,8 @@ dashes and brackets are dropped. With JavaScript, the number stays in the field 
   <dt>A phone refused the remote control account</dt>
   <dd>The phone's CUCM refused the account's password (changed, expired, or the account is locked). So that CUCM
     does not lock it, Cisco PRC then sends nothing to any phone for 35 minutes, longer than CUCM's lockout, and
-    then tries once. If the password changed, save the new one on Remote Control Settings and restart Cisco
-    PRC.</dd>
+    then tries once. If the password changed, save the new one on Remote Control Settings: Cisco PRC
+    uses it at once.</dd>
 </dl>
 <p>Each key pressed and each number dialed is logged with your user ID and the phone's device name and address
 (<code>journalctl -u cisco-prc</code>).</p>

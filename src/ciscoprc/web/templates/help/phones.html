@@ -1,6 +1,6 @@
 <h2>Find and List Phones</h2>
 <p>Device > Phone lists the desk phones of CUCM, as Cisco PRC last read them: every 5 minutes for the phones
-themselves (with Cisco PRC's AXL account), every minute for their registration (RisPort70). The page is read-only:
+themselves (AXL), every minute for their registration (RisPort70). The page is read-only:
 the phones are configured in Cisco Unified CM Administration. Click a device name to open its
 <a href="{{ help_url }}/remote-control">Phone Remote Control</a> page.</p>
 
@@ -30,6 +30,9 @@ sort by any column.</p>
   <li>A phone added in CUCM, or added to the remote control account's Controlled Devices, shows at the next
     read (5 minutes at most); opening its page reads CUCM again sooner.</li>
   <li>The Status box says when the remote control account is missing, inactive, or controls no phone at all.</li>
+  <li>It also says why Cisco PRC cannot read CUCM: CUCM not set up on Cisco Apps Administration, its account refused, or a
+    role this account lacks (see <a href="{{ help_url }}/settings-pages">Settings of Cisco PRC</a>). The list stays as it was
+    last read.</li>
 </ul>
 
 <h3>Related Topics</h3>

@@ -258,7 +258,7 @@ def test_refusals_are_kept_in_the_database_and_two_in_a_row_stop_everything(tmp_
     assert caught.value.status == 503 and phones.sent == []
     clock.now += 60  # 30 minutes without a refusal: CUCM has forgotten them too
     asyncio.run(again.screenshot(PHONE, IP))
-    assert len(phones.sent) == 1 and again.accepted and store.login_failures(0) == []
+    assert len(phones.sent) == 1 and again.accepted and store.refusals(0) == []
 
 
 def test_another_process_refusals_count_too(tmp_path):
@@ -394,3 +394,149 @@ def test_a_key_that_cannot_have_its_turn_in_time_is_not_sent():
 
     assert asyncio.run(go()) == 503
     assert phones.sent == [("screenshot", "192.0.2.52")]
+
+
+# ----- another account or password, saved while the service runs ----------------------------------------
+
+
+class Closing(FakePhones):
+    """A client that says when it was closed, and refuses to be used after."""
+
+    def __init__(self, user="cisco-prc-remote"):
+        super().__init__()
+        self.user = user
+        self.closed = False
+
+    async def _go(self, what, value):
+        assert not self.closed
+        return await super()._go(what, value)
+
+    async def aclose(self):
+        assert not self.closed and not self.running
+        self.closed = True
+
+
+def test_another_password_is_used_at_once_and_the_request_in_progress_ends_with_the_old_one():
+    async def go():
+        old, new = Closing(), Closing()
+        remote = Remote(old)
+        old.gate = asyncio.Event()
+        shot = asyncio.create_task(remote.screenshot(PHONE, IP))
+        await settle()
+        await remote.use(new)
+        assert old.running == 1 and not old.closed  # not cut
+        old.gate.set()
+        assert (await shot).picture.width == 2
+        assert old.closed and not remote.accepted  # what the old password's answer said is not taken for the new one's
+        await remote.execute(PHONE, IP, ["Key:Soft1"], who="bjones")
+        assert len(old.sent) == 1 and len(new.sent) == 1 and remote.accepted
+        await remote.use(None, "no account")
+        assert new.closed and remote.user == ""
+        with pytest.raises(RemoteError, match="no account"):
+            await remote.screenshot(PHONE, IP)
+
+    asyncio.run(go())
+
+
+def test_a_request_waiting_for_its_turn_is_not_sent_with_another_account():
+    """The new account may not control these phones: two of them would refuse it, and pause it for the others."""
+    async def go():
+        old, new = Closing(), Closing("another-remote")
+        remote = Remote(old)
+        old.gate = asyncio.Event()
+        first = asyncio.create_task(remote.screenshot(PHONE, IP))
+        await settle()
+        second = asyncio.create_task(remote.screenshot("SEP00AA00000002", "192.0.2.51"))
+        third = asyncio.create_task(remote.screenshot("SEP00AA00000003", "192.0.2.52"))
+        await settle()
+        assert len(old.sent) == 1  # one at a time until a phone accepted the account
+        await remote.use(new)
+        old.gate.set()
+        await first
+        for waiting in (second, third):
+            with pytest.raises(RemoteError, match="account was changed meanwhile: nothing was sent"):
+                await waiting
+        assert len(old.sent) == 1 and new.sent == [] and old.closed and remote._sending == 0
+        await remote.screenshot("SEP00AA00000002", "192.0.2.51")  # asked again: with the new one
+        assert len(new.sent) == 1
+
+        renewed = Closing("Another-Remote")  # the same account with a new password: those waiting go on
+        new.gate = asyncio.Event()
+        first = asyncio.create_task(remote.execute(PHONE, IP, ["Key:Soft1"], who="bjones"))
+        await settle()
+        waiting = [asyncio.create_task(remote.screenshot(f"SEP00AA0000002{n}", IP)) for n in range(3)]
+        await settle()
+        await remote.use(renewed)
+        new.gate.set()
+        await asyncio.gather(first, *waiting)
+        assert len(renewed.sent) >= 2 and new.closed
+
+        new = renewed
+        new.gate = asyncio.Event()
+        new.answer = None
+        running = asyncio.create_task(remote.execute(PHONE, IP, ["Key:Soft1"], who="bjones"))
+        await settle()
+        late = [asyncio.create_task(remote.execute(f"SEP00AA0000001{n}", IP, ["Key:Soft1"], who="bjones")) for n in range(3)]
+        await settle()
+        await remote.use(None, "no account any more")
+        new.gate.set()
+        await running
+        ended = await asyncio.gather(*late, return_exceptions=True)
+        assert sum(isinstance(e, RemoteError) and "no account any more" in str(e) for e in ended) >= 1
+        assert new.closed and remote._sending == 0  # every turn was given back
+
+    asyncio.run(go())
+
+
+def test_a_new_password_ends_the_pause_but_not_the_count():
+    """The pause was for the password that a phone refused; the refusals are the account's: CUCM counts them all."""
+    remote, phones, clock = make()
+    phones.answer = PhoneRefused("HTTP 401")
+    with pytest.raises(RemoteError):
+        asyncio.run(remote.screenshot(PHONE, IP))
+    assert remote.retry_in() == AUTH_RETRY_SECONDS and remote.book.count(phones.user) == 1
+    corrected = Closing()
+    asyncio.run(remote.use(corrected))
+    assert remote.retry_in() is None and remote.refused is None and remote.book.count(phones.user) == 1
+    corrected.answer = PhoneRefused("HTTP 401")  # wrong too: the second refusal, and the last one
+    with pytest.raises(RemoteError):
+        asyncio.run(remote.screenshot(PHONE, IP))
+    asyncio.run(remote.use(Closing()))
+    with pytest.raises(RemoteError, match="2 times in a row"):
+        asyncio.run(remote.screenshot(PHONE, IP))
+    assert remote.client.sent == []
+
+
+def test_a_refusal_of_the_old_password_does_not_pause_the_new_one(caplog):
+    async def go():
+        old, new = Closing(), Closing()
+        remote = Remote(old)
+        old.gate, old.answer = asyncio.Event(), PhoneRefused("HTTP 401")
+        shot = asyncio.create_task(remote.screenshot(PHONE, IP))
+        await settle()
+        await remote.use(new)
+        old.gate.set()
+        with pytest.raises(RemoteError, match="was changed while SEP00AA00000001 answered: try again") as caught:
+            await shot
+        assert caught.value.status == 503 and old.closed
+        assert remote.retry_in() is None and remote.refused is None
+        assert remote.book.count(old.user) == 1  # CUCM counted it: so does Cisco PRC
+        await remote.screenshot(PHONE, IP)
+        assert len(new.sent) == 1 and remote.book.count(old.user) == 0
+
+    asyncio.run(go())
+
+
+def test_a_test_that_cucm_accepts_ends_the_pause():
+    """The account was unlocked in CUCM: "Test Account" says so, no need to wait for the end of the pause."""
+    remote, phones, clock = make()
+    remote.lift_pause()  # no pause: nothing
+    phones.answer = PhoneRefused("HTTP 401")
+    with pytest.raises(RemoteError):
+        asyncio.run(remote.screenshot(PHONE, IP))
+    phones.answer = None
+    asyncio.run(remote.book.accepted(phones.user))
+    remote.lift_pause()
+    assert remote.retry_in() is None and not remote.accepted  # one request at a time until a phone accepts it
+    asyncio.run(remote.screenshot(PHONE, IP))
+    assert remote.accepted

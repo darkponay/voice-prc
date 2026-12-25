@@ -5,10 +5,10 @@
 #
 # cisco-apps comes first (its README.md, "Install on Debian 13"): it installs every Debian package
 # Cisco PRC needs (Python, git, Apache...), Apache's modules, the host's two sites, CUCM's images, and
-# the host's root page, https://<host>/. This script checks it (cisco-apps-update --require) and
-# installs no package itself, then adds only Cisco PRC's own pieces: its system user, its code and
-# service, its bootstrap file, its two Apache snippets in the folders of cisco-apps' sites, and its
-# product file (the root page then lists Cisco PRC).
+# the host's login page, https://<host>/, which every application shares. This script checks it
+# (cisco-apps-update --require) and installs no package itself, then adds only Cisco PRC's own pieces:
+# its system user, its code and service, its bootstrap file, its two Apache snippets in the folders of
+# cisco-apps' sites, and its product file (Cisco PRC then uses the shared login, and "Navigation" lists it).
 #
 # Run it from the clone of the repository in /opt/cisco-prc/src (README.md, "Install on Debian 13"):
 #   git clone https://github.com/darkponay/cisco-prc.git /opt/cisco-prc/src
@@ -23,13 +23,12 @@
 #   - the systemd unit is replaced by Cisco PRC's (the one it replaces is kept as
 #     cisco-prc.service.old; local changes go in "systemctl edit cisco-prc");
 #   - an Apache snippet or the product file that differs from Cisco PRC's is shown, and replaced
-#     (kept as .bak) only if you say so; without a terminal, it is kept;
+#     (kept as .bak) unless you say no: the shared login needs them;
 #   - cisco-prc is restarted, apache2 only if Cisco PRC's snippets or www-data's groups changed;
-#   - a setup code is printed only while CUCM is not set up.
+#   - "cisco-prc check --login" tells, at the end, whether the shared login answers.
 #
-# No secret file at any point: CUCM's address, Cisco PRC's account and its password, and every
-# other setting are set on the config page, the first time with its setup wizard, opened with
-# the one-time code printed at the end ("cisco-prc setup-code" prints a new one).
+# No secret file at any point: the login, CUCM's settings and the time zone are cisco-apps'; the
+# remote control account is set on Cisco PRC's own page.
 #
 # --dry-run: says what each step would do, changes nothing (it may be run as any user).
 #
@@ -47,13 +46,14 @@ CONFIG=$ETC/config.toml
 UNIT=/etc/systemd/system/cisco-prc.service
 APACHE=/etc/apache2
 # cisco-apps, the host's foundation, and the level of it Cisco PRC relies on (cisco-apps' README.md,
-# "For applications"): level 3, with Cisco PRC's preset (its entry on the host's root page, from level
-# 2) and the Debian packages git (to clone and pull this repository), ca-certificates (HTTPS to GitHub,
-# PyPI and CUCM), curl (the README's checks) and sudo (the README's "sudo -u cisco-prc cisco-prc ...").
+# "For applications"): level 7, the shared login (level 6) and the library with the pages' common parts,
+# Cisco PRC's preset (which lets it have the CUCM account's password) and the Debian packages git,
+# ca-certificates, curl and sudo (level 3).
 CISCO_APPS=/usr/local/sbin/cisco-apps-update
-CISCO_APPS_LEVEL=3
+CISCO_APPS_LEVEL=7
+CISCO_APPS_CLIENT=/opt/cisco-apps/src/client   # the library, installed in Cisco PRC's own environment
 APPS=/etc/cisco-apps.d
-PRODUCT=$APPS/cisco-prc.toml             # Cisco PRC's product file: the host's root page lists it
+PRODUCT=$APPS/cisco-prc.toml             # Cisco PRC's product file: the shared login and its menu
 SITE=""                                  # cisco-apps' sites: $SITE (80) and $SITE-ssl (443), as
                                          # cisco-apps-update --site names them; set by cisco_apps()
 APPS_HOST=""                             # the host's name, as cisco-apps has it (--host)
@@ -64,6 +64,7 @@ DRY_RUN=0
 HOST=""
 APACHE_CHANGED=0                         # Apache restarts only if this script changed what it reads
 WROTE=0                                  # put() wrote its file
+CHECK_PAUSE=2                            # seconds between two tries of check_login
 PLACED=()                                # what put() wrote: "new DEST" or "bak DEST" (take_back)
 
 say() { printf '\n==> %s\n' "$*"; }
@@ -328,7 +329,9 @@ python_env() {
     [ -x "$VENV/bin/python" ] || run python3 -m venv "$VENV"
     # pip builds in $SRC, the long-lived git clone: setuptools reuses its build/ and never removes
     # from it, so a file deleted upstream would stay in the wheel after a git pull.
-    run rm -rf "$SRC/build"
+    run rm -rf "$SRC/build" "$CISCO_APPS_CLIENT/build"
+    # cisco-apps' library first, from its folder: it is on no package index.
+    run "$VENV/bin/pip" install --quiet --disable-pip-version-check --upgrade "$CISCO_APPS_CLIENT"
     run "$VENV/bin/pip" install --quiet --disable-pip-version-check --upgrade "$SRC"
     run ln -sfn "$VENV/bin/cisco-prc" /usr/local/bin/cisco-prc
     note "the command line: sudo -u cisco-prc cisco-prc ... (as the cisco-prc user)"
@@ -347,8 +350,7 @@ bootstrap_file() {
     if [ -e "$CONFIG" ]; then
         note "already there: kept (never overwritten)"
         if [ -e "$ETC/secrets" ]; then
-            note "$ETC/secrets (an older version's secrets folder) is never read: once CUCM's password is saved"
-            note "on System > CUCM Settings, delete it (rm -r $ETC/secrets)"
+            note "$ETC/secrets (an older version's secrets folder) is never read: delete it (rm -r $ETC/secrets)"
         fi
         return
     fi
@@ -410,7 +412,7 @@ service() {
 # ----- 5. Apache: Cisco PRC's snippets in cisco-apps' sites ------------------------
 
 # put NEW DEST: the file NEW at DEST (0644, root). A DEST that differs is shown, and replaced (kept as
-# DEST.bak) only if the admin says so. Sets WROTE=1 when it writes DEST.
+# DEST.bak) unless the admin says no: nobody could log in with an older one. Sets WROTE=1 when it writes DEST.
 put() {
     local new=$1 dest=$2
     if [ ! -e "$dest" ]; then
@@ -423,13 +425,13 @@ put() {
     else
         note "$dest differs from Cisco PRC's version:"
         diff -u "$dest" "$new" | sed 's/^/      /' | head -n 80 || true
-        if ask "Replace $dest (kept as $dest.bak)?" n; then
+        if ask "Replace $dest (kept as $dest.bak)?" y; then
             run cp -p "$dest" "$dest.bak"
             run install -m 644 -o root -g root "$new" "$dest"
             PLACED+=("bak $dest")
             WROTE=1
         else
-            note "$dest: kept as it is"
+            warn "$dest: kept as it is; Cisco PRC's login may not work with it"
         fi
     fi
 }
@@ -501,12 +503,13 @@ take_back() {
     PLACED=()
 }
 
-# ----- 6. the host's root page (cisco-apps) ------------------------------------------
+# ----- 6. the shared login (cisco-apps) ------------------------------------------
 
-# Cisco PRC's product file (a comment only: cisco-apps has Cisco PRC's preset), then cisco-apps-update,
-# which rebuilds the page and fetches CUCM's missing images.
-root_page() {
-    say "The host's root page, https://$HOST/: Cisco PRC's product file $PRODUCT"
+# Cisco PRC's product file (cisco-apps has Cisco PRC's preset: its name, its address, its right to the CUCM
+# account), then cisco-apps-update, which opens the login's private socket to Cisco PRC and fetches CUCM's missing
+# images.
+shared_login() {
+    say "The shared login, https://$HOST/: Cisco PRC's product file $PRODUCT"
     local file=$CODE/deploy/cisco-apps/cisco-prc.toml
     if [ ! -f "$file" ]; then
         note "would write $PRODUCT (not there yet: the code is cloned first)"
@@ -514,22 +517,32 @@ root_page() {
         put "$file" "$PRODUCT"
     fi
     if ! run "$CISCO_APPS"; then
-        warn "cisco-apps-update failed (above): the root page may not list Cisco PRC yet; run $CISCO_APPS once fixed"
+        warn "cisco-apps-update failed (above): nobody may be able to log in to Cisco PRC yet; run $CISCO_APPS once fixed"
     fi
 }
 
-# ----- 7. the setup code ----------------------------------------------------------
+# ----- 7. the login answers ----------------------------------------------------------
 
-setup_code() {
-    say "The config page's setup"
-    local command=("$VENV/bin/cisco-prc" -c "$CONFIG" setup-code --if-needed)
+# As Cisco PRC's own user: cisco-apps opens the private socket a few seconds after cisco-apps-update.
+# --login: nothing is sent to CUCM, which would lock an account whose password it refuses at each try.
+check_login() {
+    say "The shared login, seen from Cisco PRC"
+    local command=("$VENV/bin/cisco-prc" -c "$CONFIG" check --login) i answer=""
     if [ "$DRY_RUN" = 1 ]; then
         printf '    would run: runuser -u cisco-prc --'
         printf ' %q' "${command[@]}"
         printf '\n'
-    else
-        (cd / && runuser -u cisco-prc -- "${command[@]}") || die "no setup code (see above)"
+        return
     fi
+    for i in $(seq 1 10); do
+        if answer=$(cd / && runuser -u cisco-prc -- "${command[@]}" 2>&1); then
+            note "it answers"
+            return
+        fi
+        sleep "$CHECK_PAUSE"
+    done
+    printf '%s\n' "$answer" | sed 's/^/    /'
+    warn "the shared login does not answer Cisco PRC (above): systemctl status cisco-apps"
 }
 
 main() {
@@ -546,13 +559,12 @@ main() {
     bootstrap_file
     service
     apache
-    root_page
-    setup_code
+    shared_login
+    check_login
     say "Done"
-    note "Next: open the setup address above with the code, if one was printed (Cisco PRC's CUCM account must"
-    note "exist: \"CUCM setup\" in $SRC/README.md); after “Finish”, set the remote control account and its"
-    note "password on System > Remote Control Settings (README \"CUCM setup\"), then restart Cisco PRC from that page."
-    note "Then: sudo -u cisco-prc cisco-prc check. https://$HOST/ (cisco-apps' root page) lists Cisco PRC."
+    note "Log in at https://$HOST/ and choose Cisco Phone Remote Control in Navigation. The first time, set the remote"
+    note "control account and its password on System > Remote Control Settings (\"CUCM setup\" in $SRC/README.md)."
+    note "Then: sudo -u cisco-prc cisco-prc check (does CUCM let Cisco PRC read the phones?)"
 }
 
 main

@@ -11,6 +11,7 @@ import pytest
 
 from ciscoprc.cucm import authurl, phones
 from ciscoprc.cucm.phones import Inventory, Line, account_problem, load_inventory, phones_from_rows
+from tests.fakecucm import Axl, FakeCucm, Ris, make_state
 
 
 def row(name, index=None, dn=None, **extra):
@@ -18,27 +19,6 @@ def row(name, index=None, dn=None, **extra):
             "poolname": "DP-Paris", "ownerid": extra.get("owner"), "lineindex": None if index is None else str(index),
             "dnpattern": dn, "partname": extra.get("partition", "PT-Internal"), "linelabel": extra.get("label"),
             "linedisplay": extra.get("display")}
-
-
-class Axl:
-    """sql_all answers by what the query reads."""
-
-    def __init__(self, rows=(), apps=(), ends=(), app_devices=(), end_devices=(), groups=()):
-        self.answers = {"FROM device d": list(rows), "FROM applicationuser au": list(apps),
-                        "FROM enduser eu": list(ends), "FROM applicationuserdevicemap": list(app_devices),
-                        "FROM enduserdevicemap": list(end_devices), "dirgroupmap": list(groups)}
-        self.queries: list[str] = []
-
-    async def sql_all(self, query, page_size=2000, *, key=None):
-        self.queries.append(query)
-        assert "{paging}" in query and "{names}" not in query
-        for marker in ("applicationuserdevicemap", "enduserdevicemap", "dirgroupmap"):
-            if marker in query:
-                return self.answers[f"FROM {marker}" if "devicemap" in marker else marker]
-        for marker in ("FROM applicationuser au", "FROM enduser eu", "FROM device d"):
-            if marker in query:
-                return self.answers[marker]
-        raise AssertionError(query)
 
 
 def test_rows_become_phones_with_their_lines_in_button_order():
@@ -101,6 +81,7 @@ def test_what_the_account_controls():
     (phones.BOTH, frozenset(), "both an application user and an end user"),
     (phones.INACTIVE, frozenset(), "inactive end user"),
     (phones.APPLICATION, frozenset(), "controls no phone in CUCM"),
+    (phones.NOT_READ, frozenset(), "is reading in CUCM which phones the remote control account"),
 ])
 def test_why_no_phone_can_be_controlled(kind, controlled, text):
     assert text in account_problem(Inventory(account="cisco-prc-remote", kind=kind, controlled=controlled))
@@ -196,24 +177,7 @@ def test_controlled_devices_are_desk_phones_only():
 
 
 def _state(tmp_path, axl=None, ris=None):
-    import dataclasses
-
-    from ciscoprc import config
-    from ciscoprc.server import State
-    from ciscoprc.store import Store
-    from tests.test_cli import EXAMPLE, EXAMPLE_SETTINGS
-
-    cfg = config.load(EXAMPLE, EXAMPLE_SETTINGS)
-    cfg = dataclasses.replace(cfg, phones=dataclasses.replace(cfg.phones, control_user="cisco-prc-remote"))
-    return State(cfg, store=Store(tmp_path / "db"), axl=axl, ris=ris)
-
-
-class Ris:
-    def __init__(self):
-        self.answers = []
-
-    async def select(self, names):
-        return self.answers.pop(0)
+    return make_state(tmp_path, cucm=FakeCucm(axl, ris), settings={"phones.control_user": "cisco-prc-remote"})
 
 
 def test_a_phone_missing_from_partial_answers_ages_out(tmp_path, monkeypatch):
@@ -258,6 +222,8 @@ def test_health_waits_for_the_phones(tmp_path):
     assert state.health()["ready"] is False  # nor where they are registered
     ris.answers.append(Selection({}))
     asyncio.run(state.load_registrations())
+    assert state.health()["ready"] is False  # nor did cisco-apps answer: nobody could open the pages
+    asyncio.run(state.apps.settings())
     assert state.health()["ready"] is True
 
 

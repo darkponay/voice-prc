@@ -54,7 +54,8 @@
 
   // An answer that is not the expected one: the session ended (401, {login}), the page is an
   // earlier session's (409, {stale}), or the phone or Cisco PRC said why not ({error} or {text}).
-  function read(response) {
+  // `kind`: of the message when it cannot be read (Apache's own page while Cisco PRC restarts).
+  function read(response, kind) {
     return response.json().then(function (body) {
       if (response.status === 401) {
         stop(body.login || data.login);
@@ -68,7 +69,7 @@
       body.httpStatus = response.status;
       return body;
     }, function () {
-      say("Cisco PRC answered in an unexpected way (HTTP " + response.status + ").", "error");
+      say("Cisco PRC answered in an unexpected way (HTTP " + response.status + ").", kind || "error");
       return null;
     });
   }
@@ -106,7 +107,9 @@
       credentials: "same-origin",
       cache: "no-store",
       headers: { "Accept": "application/json", "X-CSRF-Token": data.csrf }
-    }).then(read).then(function (body) {
+    }).then(function (response) {
+      return read(response, "error screen-only");  // the next screen ends it
+    }).then(function (body) {
       if (body && body.image) {
         show(body);
         if (message.className.indexOf("screen-only") >= 0) {
@@ -153,7 +156,9 @@
       cache: "no-store",
       headers: { "Accept": "application/json" },
       body: item.body
-    }).then(read).then(function (body) {
+    }).then(function (response) {
+      return read(response);
+    }).then(function (body) {
       if (body) {
         say(body.text, body.ok ? "ok" : "error");
         // The number dialed: emptied once the server took it (unless typed again meanwhile).

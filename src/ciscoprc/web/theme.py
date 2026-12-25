@@ -1,12 +1,12 @@
 """CUCM's own images on the config page: the contract with cisco-apps.
 
 The config page copies the look of CUCM's administration pages. The images of that look (Cisco logo,
-header and toolbar gradients, toolbar and status icons, the login page's picture, the favicon) are
+header and toolbar gradients, toolbar and status icons, the About page's picture, the favicon) are
 Cisco's and are not part of Cisco PRC. cisco-apps, the host's foundation, fetches them from the CUCM
 publisher's public files (the ones any browser loads on CUCM's login page, without logging in) into
 /var/www/cisco-apps/cucm/, and Apache serves that folder at <web.admin_base_url>/static/cucm/
 (deploy/apache/cisco-prc-ssl.conf). The pages name them there, on this site, as their
-Content-Security-Policy requires (img-src 'self'): base.html, login.html and help.html the favicon,
+Content-Security-Policy requires (img-src 'self'): base.html and help.html the favicon,
 static/cisco-prc.css the others (cucm/<file>, next to the stylesheet). Cisco PRC never serves them.
 
 IMAGES is every image the pages use. Each must be one that cisco-apps provides at the level
@@ -40,7 +40,7 @@ IMAGES: frozenset[str] = frozenset({
     "SortAscending16.gif",
     # Phone Remote Control's toolbar: Start Live View (as the Job Scheduler's Start Processing).
     "Play24.gif",
-    # ccmadmin's images: the picture of the login page's and About's band, and the icon of a
+    # ccmadmin's images: the picture of About's band, and the icon of a
     # phone's lines (“Association”, as on CUCM's Phone Configuration).
     "masthead.jpg",
     "directory_number.gif",

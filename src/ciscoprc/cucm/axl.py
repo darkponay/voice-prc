@@ -1,7 +1,7 @@
 """AXL client: the operations the service needs.
 
-- executeSQLQuery: read who is an administrator (access control groups, their
-  members and roles).
+- executeSQLQuery: read the phones, and what the remote control account is, controls and
+  belongs to (cucm/phones.py).
 - getCCMVersion: connectivity check.
 
 Cisco asks AXL clients to send one request at a time, reuse the session cookie,
@@ -51,10 +51,6 @@ class AxlClient:
 
     async def aclose(self) -> None:
         await self._http.aclose()
-
-    def auth_retry_in(self) -> float | None:
-        """Seconds before the next request may try the refused password again (None: not refused)."""
-        return self._guard.retry_in()
 
     async def __aenter__(self) -> AxlClient:
         return self

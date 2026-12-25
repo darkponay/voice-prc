@@ -7,8 +7,9 @@ Remote Control page: the phone's screen as it is now, its softkeys, navigation
 pad, keypad, line keys and feature keys, and a field to dial a number. Each key
 pressed goes to the phone at once, and the page shows the screen as the phone
 redrew it. "Start Live View" refreshes the screen every few seconds while the
-tab is visible. Cisco PRC's admins, the CUCM accounts that CUCM's access control
-groups make admins, log in with their CUCM account, as with Cisco PDM and Cisco UMB.
+tab is visible. Cisco PRC is installed on the foundation of cisco-apps, next to Cisco PDM,
+Cisco UMB and the other applications, and shares their login: one login page for all of
+them, one menu to go from one to another.
 
 ```
 admin's browser ── HTTPS ── Apache ── Cisco PRC ── AXL, RisPort70 ── CUCM publisher
@@ -35,7 +36,7 @@ setup"). CUCM is never written to.
 
 - **Device > Phone** ("Find and List Phones") lists the desk phones of CUCM
   (device names starting with `SEP`; Jabber, CTI ports and templates are left
-  out), read with Cisco PRC's AXL account every 5 minutes, with their lines, their
+  out), read with cisco-apps' CUCM account every 5 minutes, with their lines, their
   registration and IP address (RisPort70, one query a minute for all the phones),
   and whether the remote control account controls them. Search and sort as on
   CUCM's own Find and List pages.
@@ -64,8 +65,8 @@ setup"). CUCM is never written to.
   every phone for 35 minutes (then one request tries again), unless CUCM, read
   again at once, says the account no longer controls that phone. Until a phone
   has accepted the account, requests go one at a time; after that, two at most.
-  A phone accepting it ends the count, as in CUCM. Other accounts (Cisco PRC's
-  own, admins) are not counted with it: keep the remote control account for
+  A phone accepting it ends the count, as in CUCM. Other accounts (cisco-apps' CUCM
+  account, admins) are not counted with it: keep the remote control account for
   Cisco PRC alone.
 - One screenshot and one key at a time per phone; a screenshot less than a
   second old is shared between admins watching the same phone (never one taken
@@ -80,13 +81,12 @@ button only), Webex/MPP and CE devices (no XML API), and Jabber.
 Install cisco-apps first (its README.md, "Install on Debian 13"): it installs
 every Debian package Cisco PRC needs (Python, git, Apache...), Apache's modules,
 the host's two sites and CUCM's images, which Cisco PRC uses and never changes.
-Cisco PRC needs cisco-apps level 3 (cisco-apps 0.3.0 or later): level 2 added
-Cisco PRC's entry on the host's root page, level 3 the packages `git` (to clone
-and pull this repository), `ca-certificates` (HTTPS to GitHub, PyPI, and CUCM
-when no CA certificate is pasted), `curl` (the checks below) and `sudo` (the
-commands `sudo -u cisco-prc cisco-prc ...`). Cisco PRC's installer installs no
-Debian package. Create Cisco PRC's CUCM account too (see "CUCM setup" below):
-the setup wizard tests it.
+Cisco PRC needs cisco-apps level 7 (cisco-apps 1.1.0 or later): the shared login,
+and the library with the common parts of the pages. Do its setup too (the connection
+to CUCM, the administrators, the time zone): Cisco PRC has none of its own. The CUCM
+account set there needs the roles of "CUCM setup" below. Cisco PRC's installer installs
+no Debian package: its Python libraries come from PyPI, in its own virtual environment,
+and cisco-apps' library from the host (`/opt/cisco-apps/src/client`).
 
 Then, as root (`su -` or `sudo -i` first if you log in with another account),
 clone Cisco PRC's public repository into `/opt/cisco-prc/src` and run its
@@ -102,13 +102,13 @@ The installer takes the service's host name from cisco-apps
 (`cisco-apps-update --host`), else asks for it (or `--host svc.example.net`),
 then:
 
-1. checks that cisco-apps (level 3) is there (`cisco-apps-update --require 3`),
+1. checks that cisco-apps (level 7) is there (`cisco-apps-update --require 7`),
    and stops before any change if it is not, or older: install or upgrade
    cisco-apps first;
 2. creates the system user `cisco-prc`;
-3. installs the clone it runs from, `/opt/cisco-prc/src` (owned by root), in
-   `/opt/cisco-prc/venv`, and links `/usr/local/bin/cisco-prc` (run from a copy
-   elsewhere, it first copies that copy to `/opt/cisco-prc/src`);
+3. installs cisco-apps' library, then the clone it runs from, `/opt/cisco-prc/src`
+   (owned by root), in `/opt/cisco-prc/venv`, and links `/usr/local/bin/cisco-prc` (run
+   from a copy elsewhere, it first copies that copy to `/opt/cisco-prc/src`);
 4. creates `/var/lib/cisco-prc` (mode 700, owned by `cisco-prc`), the database's
    folder;
 5. writes `/etc/cisco-prc/config.toml`, the bootstrap file (see "Configuration
@@ -122,44 +122,27 @@ then:
    or the group changed, after `apache2ctl configtest` (if Apache refuses them,
    they are taken back, the replaced ones from their `.bak`, and Apache is not
    restarted); then writes the product file
-   `/etc/cisco-apps.d/cisco-prc.toml` and runs `cisco-apps-update`, which lists
-   Cisco PRC on the host's root page;
-8. prints a one-time setup code and the address of the setup wizard.
+   `/etc/cisco-apps.d/cisco-prc.toml` (`shared_login = true`) and runs
+   `cisco-apps-update`, which opens the login to Cisco PRC and lists it in the
+   "Navigation" menu;
+8. checks that the login answers (`cisco-prc check --login`: nothing is sent to CUCM).
 
 A file already there that differs from Cisco PRC's is shown, and replaced (kept
-as `.bak`) only if you say so; without a terminal, it is kept as it is. Cisco
-PDM's, Cisco UMB's and cisco-apps' files are never changed. No secret file at any
-point: the passwords and every other setting are set on the config page.
+as `.bak`) unless you say no: the login needs them. The other applications' and
+cisco-apps' files are never changed. No secret file at any point: the remote control
+account and its password are set on the config page.
 
-### First setup: the setup wizard
+### First setup
 
-Until CUCM is set up (its address, Cisco PRC's account and its password), the
-service runs in setup mode: no CUCM read, `/health` says `"ready": false` and
-`"setup_mode": true`, and every page of the config page leads to its setup wizard,
-`https://svc.example.net/prc/setup`. Open it at exactly that address
-(the one the installer prints); opened by IP address or by another name, its
-forms are refused. Type the setup code there ("Code"), then:
+Open `https://svc.example.net/`, choose "Cisco Phone Remote Control" in Navigation and log
+in with a CUCM administrator's account (while cisco-apps is not set up, that page opens
+its setup). Then open **System > Remote Control Settings**: type the remote control
+account (see "CUCM setup") and its password, "Test Account" if you like (nothing is
+saved), then "Save": Cisco PRC uses them at once. Until then the phones are listed but no
+screen or key can be used.
 
-1. "CUCM": the publisher, Cisco PRC's AXL account and its password, the AXL
-   version and the CA certificate of CUCM's Tomcat (pasted as PEM, or "Use the
-   Certificate Presented by CUCM" once its SHA-256 fingerprint is compared with
-   CUCM's OS Administration page), tested live: a value that cannot work is not kept;
-2. "Administrators": CUCM access control groups and accounts, read live, with the
-   accounts that will be able to log in (refused if nobody);
-3. "Finish" saves everything at once (nothing is saved before), uses up the code
-   and restarts the service in normal mode: CUCM's admins then log in as usual.
-
-Then, logged in, open **System > Remote Control Settings**: type the remote
-control account (see "CUCM setup") and its password, "Test Account" if you like
-(nothing is saved), "Save", and "Restart Cisco PRC to Apply". Until then the
-phones are listed but no screen or key can be used.
-
-A setup code works for an hour (`--minutes`), until the setup is done; only the
-last one printed works. Wrong codes are limited per client address (they never end
-the code). A new one: `sudo -u cisco-prc cisco-prc setup-code`. A code also opens
-the wizard on a service that is set up, starting from the current settings: the
-way back in when nobody can log in any more. The code is printed once, kept only
-as a digest and never logged.
+`sudo -u cisco-prc cisco-prc check` says whether CUCM lets Cisco PRC read all it needs, and
+which role is missing otherwise; so does **Device > Phone**.
 
 ### Upgrade an existing install
 
@@ -183,17 +166,26 @@ What the installer does with what it finds:
 - the systemd unit is replaced by Cisco PRC's; the one it replaces is kept as
   `/etc/systemd/system/cisco-prc.service.old`. Local changes go in a drop-in:
   `systemctl edit cisco-prc`;
-- only Cisco PRC's two snippets and its product file are shown and replaced on yes
-  (`.bak`);
+- only Cisco PRC's two snippets and its product file are shown and replaced
+  (`.bak`), unless you say no;
 - cisco-prc is restarted; Apache only if a snippet or the group changed;
-- the root page is rebuilt by `cisco-apps-update`; the command's link is refreshed;
-- no setup code once CUCM is set up.
+- `cisco-apps-update` runs; the command's link is refreshed.
+
+From version 0.1, which had a login page and CUCM settings of its own: set up
+cisco-apps first (its wizard), with a CUCM account that has the roles of "CUCM setup"
+(Cisco PRC's own, `cisco-prc-api`, has them). The database is upgraded when the new
+version starts: the remote control account, its password, its refusals and the live view's
+interval stay; the CUCM settings, the CUCM account's password, the administrators and the
+time zone are deleted, as cisco-apps has its own. That cannot be undone: to be able to go
+back, copy `/var/lib/cisco-prc` first (`systemctl stop cisco-prc`, then `cp -a`). In CUCM,
+the account `cisco-prc-api` and the `Cisco PRC API` access control group are no longer
+used, unless cisco-apps uses that account.
 
 ### Uninstall
 
 As root, Cisco PRC's own pieces only, in this order: the service; its snippets
-and its product file, then Apache and the host's root page without them; then its
-files and its user:
+and its product file, then Apache and the menu without them; then its files and its
+user:
 
 ```bash
 systemctl disable --now cisco-prc                # stopped, and no longer started at boot
@@ -203,7 +195,7 @@ rm -f /etc/apache2/$site-ssl.d/cisco-prc-ssl.conf /etc/apache2/$site-ssl.d/cisco
 rm -f /etc/cisco-apps.d/cisco-prc.toml /etc/cisco-apps.d/cisco-prc.toml.bak
 gpasswd -d www-data cisco-prc                    # Apache no longer opens Cisco PRC's socket
 apache2ctl configtest && systemctl restart apache2
-cisco-apps-update                                # the host's root page no longer lists Cisco PRC
+cisco-apps-update                                # "Navigation" no longer lists Cisco PRC
 cp -a /var/lib/cisco-prc /root/cisco-prc.saved   # only if the database may be needed again
 chown -R root:root /root/cisco-prc.saved          # (its user's number may be given to another user)
 rm -f /etc/systemd/system/cisco-prc.service /etc/systemd/system/cisco-prc.service.old
@@ -215,22 +207,22 @@ userdel cisco-prc                                # and its group, cisco-prc (www
 ```
 
 The database goes with `/var/lib/cisco-prc`: copy it first, as above, if it may
-be needed again. It holds the passwords set on the config page, so keep the copy
-as private (`/root` is readable by root only). If `database.path` (in
+be needed again. It holds the passwords of the remote control account and of
+cisco-apps' CUCM account, so keep the copy as private (`/root` is readable by root only). If `database.path` (in
 `/etc/cisco-prc/config.toml`) names another folder, copy or delete that database
 by hand.
 
 Nothing shared is touched: cisco-apps' sites and their folders, the other
 applications' snippets (Cisco PDM's, Cisco UMB's), `/var/www/cisco-apps` and the
 Debian packages stay (cisco-apps installed them, for every application). Cisco
-PRC never writes to CUCM: only its two accounts and the `Cisco PRC API` access control
-group stay there (see "CUCM setup"); delete them if nothing uses them any more.
+PRC never writes to CUCM: only the remote control account stays there (see "CUCM
+setup"); delete it if nothing uses it any more.
 
 ### Service, Apache and checks
 
 ```bash
-journalctl -u cisco-prc -f        # "setup mode: CUCM is not set up yet" until the setup wizard is done
-curl --unix-socket /run/cisco-prc/http.sock http://localhost/health
+journalctl -u cisco-prc -f
+curl --unix-socket /run/cisco-prc/http.sock http://localhost/health   # ready: the login answers, the phones are read
 curl -s -o /dev/null -w '%{http_code} %{redirect_url}\n' -H 'Host: svc.example.net' http://127.0.0.1/prc/
                                   # 301 to https://svc.example.net/prc/
 ```
@@ -242,12 +234,22 @@ it (Cisco PRC calls them), so `/prc/` on port 80 is only redirected to HTTPS. No
 other web application of this host should run as `www-data`, since `www-data`
 can open the socket.
 
-If CUCM refuses Cisco PRC's own AXL password, Cisco PRC pauses its CUCM reads
-(`/health` lists them as "paused", `"ready": false`, and the config page says
-when the next try is), then sends one request again every 35 minutes, as Cisco
-PDM does. A changed password: save the new one on "System > CUCM Settings" (it is
-tested before it is saved), then "Restart Cisco PRC to Apply". The remote control
-account gets the same pause (see above): the phone pages say when the next try is.
+CUCM's address, its certificate, the CUCM account Cisco PRC reads it with and the time
+zone come from cisco-apps. A change there is used within 30 seconds, without a restart:
+the reads in progress end with the old settings, and the phones and their registrations
+are read again at once (a change of the publisher empties the list first). Cisco PRC keeps
+the last settings it was given in its database, the account's password included, so that
+it also starts while cisco-apps does not answer: it then reads CUCM as before, but nobody
+can log in, and `/health` says `"ready": false`.
+
+If CUCM refuses that account's password, Cisco PRC pauses its CUCM reads (`/health` lists
+them as "paused", `"ready": false`, and the pages say when the next try is), then sends one
+request again every 35 minutes, as Cisco PDM does. A changed password: save the new one on
+Cisco Apps Administration (CUCM Settings); Cisco PRC tries it at once. The same password
+saved again there (the account was unlocked) changes nothing for Cisco PRC, which waits for
+the end of its pause: `systemctl restart cisco-prc` ends it. The remote control account gets
+the same pause (see above): the phone pages say when the next try is, and an accepted "Test
+Account" ends it.
 
 Run the command line as the `cisco-prc` user, so that the database files keep the
 right owner:
@@ -262,70 +264,53 @@ cisco-prc screenshot SEP00AA00000001 /tmp/screen.png
 (`sudo -u cisco-prc cisco-prc check` works too: the installer links
 `/usr/local/bin/cisco-prc`, and `/etc/cisco-prc/config.toml` is the default.)
 
-Certificates: if the CUCM Tomcat certificate is not signed by a public CA, paste
-its CA (or the self-signed certificate) as PEM on "System > CUCM Settings"
-(or in the setup wizard). The phones are reached over plain HTTP: they have no
-HTTPS for these requests.
+The phones are reached over plain HTTP: they have no HTTPS for these requests. CUCM's
+certificate is the one set on Cisco Apps Administration.
 
 ### Config page (HTTPS)
 
-The config page's address, `web.admin_base_url`
-(`https://svc.example.net/prc/`), opens Cisco PRC's login page, or its
-About page once logged in. The host's own root page
-(`https://svc.example.net/`) is cisco-apps': it lists Cisco PRC with
-Cisco PDM and Cisco UMB.
-
-Who is an admin is CUCM's decision. Cisco PRC reads from CUCM, every
-`web.admin_refresh_seconds` (60, at most 300) and with its own AXL account, the
-members of the access control groups in `web.admin_groups` ("Standard CCM Super
-Users" by default), application users and active end users, plus the accounts
-listed in `web.admin_users` (all three on "System > Configuration Site Access").
-If the list cannot be read for 15 minutes, nobody is let in. Every admin may
-control every phone the remote control account controls.
-
-Admins log in with their full CUCM user ID and the password they use on Cisco
-Unified CM Administration: an application user by one AXL request made with that
-account, an end user by User Data Services. Cisco PRC never checks a password
-itself and never stores or logs one. A wrong password, an account that is not an
-admin and a missing role get the same answer, never sooner than 1.5 seconds.
-Failed logins are counted per account and per client address: after 3 failures
-for an account (10 for one address; 2 for Cisco PRC's own CUCM account), Cisco PRC
-stops trying it until 30 minutes have passed without a failure. Sessions end
-after 30 minutes idle, 8 hours at most, or when the service restarts.
+The config page's address, `web.admin_base_url` (`https://svc.example.net/prc/`), opens
+Cisco PRC's About page, through the host's login page (`https://svc.example.net/`,
+cisco-apps') when nobody is logged in. That login is the one of every application of
+the host: "Navigation" goes from one to another, and Logout ends it everywhere. Who may log
+in, how CUCM checks the passwords and how long a session lasts: cisco-apps' README.md.
+Cisco PRC asks cisco-apps at each page, on a socket only its system user can reach, and never
+sees an administrator's password. Every admin may control every phone the remote control
+account controls.
 
 The pages look and work like CUCM's own administration pages, in English only.
-Cisco PRC shares the origin `https://svc.example.net` with Cisco PDM
-and Cisco UMB, with its own cookies (`__Host-cisco-prc`), HTTPS marker and path.
+Cisco PRC shares the origin `https://svc.example.net` with the other applications: a form's
+token is worth nothing in another one, and each has its own HTTPS marker and path.
 
 ## CUCM setup
 
-### API user (AXL and RisPort70)
+### The account that reads CUCM (AXL and RisPort70)
 
-Cisco PRC reads CUCM with this account: the phones, the remote control account
-and its Controlled Devices, the admins (AXL SQL), and where each phone is
-registered (RisPort70). It never writes.
+Cisco PRC reads CUCM with the CUCM account of cisco-apps, set on Cisco Apps Administration
+(CUCM Settings): the phones, the remote control account and its Controlled Devices (AXL
+SQL), and where each phone is registered (RisPort70). It never writes. cisco-apps gives
+Cisco PRC that account and its password because its product file says so (`cucm_password`,
+true in cisco-apps' preset for Cisco PRC).
 
-1. **User Management > User Settings > Access Control Group > Add New**: name
-   `Cisco PRC API`, then **Assign Role to Group**:
+1. **User Management > User Settings > Access Control Group**: the account's group needs
+   these roles (**Assign Role to Group**), besides what the other applications need:
    `Standard AXL API Users`, `Standard AXL Read Only API Access`,
    `Standard CCM Admin Users`, `Standard SERVICEABILITY Read Only`.
-2. **User Management > Application User > Add New**: user ID `cisco-prc-api`,
-   a strong password, member of `Cisco PRC API`. (The setup wizard takes any
-   application user with these roles, as Cisco PDM does.)
-3. **Cisco Unified Serviceability > Tools > Service Activation**: **Cisco AXL
+2. **Cisco Unified Serviceability > Tools > Service Activation**: **Cisco AXL
    Web Service** active on the publisher; **SOAP - Real-Time Service APIs**
    running.
 
-If `cisco-prc check` reports that the SQL query is refused, replace
-`Standard AXL Read Only API Access` with `Standard AXL API Access`.
+If `cisco-prc check` or **Device > Phone** reports that the reading of the phones is
+refused, replace `Standard AXL Read Only API Access` with `Standard AXL API Access`.
 
 ### Remote control account
 
 The phones check this account with CUCM for each screenshot and each key. Its
 password crosses the network **in clear** (the phones speak HTTP only, as for
 every push application), so it gets **no role at all** and serves nothing else:
-Cisco PRC refuses Cisco PRC's own AXL account there, and warns when the account
-belongs to any access control group.
+Cisco PRC refuses cisco-apps' CUCM account there (and sends nothing to the phones if
+cisco-apps is given that account later), and warns when the account belongs to any access
+control group.
 
 1. **User Management > Application User > Add New**: user ID
    `cisco-prc-remote`, a strong password of its own, no access control group.
@@ -336,7 +321,7 @@ belongs to any access control group.
    **Controlled Devices**. Cisco PRC reads them again every 5 minutes, and at once
    when an admin opens a phone that is not controlled yet.
 3. On Cisco PRC: **System > Remote Control Settings**, its user ID and its
-   password, "Save", then "Restart Cisco PRC to Apply". The password is tested
+   password, "Save": Cisco PRC uses them at once. The password is tested
    first, as the phones will check it: CUCM's authentication service
    (`https://<publisher>:8443/ccmcip/authenticate.jsp`) asked for one of the
    account's Controlled Devices. A refused password counts toward the account's
@@ -368,23 +353,22 @@ Cisco PRC is configured on its config page, with no secret file to fill. Two pla
   listens (then `systemctl restart cisco-prc`): `database.path`, where the service
   listens (`web.listen_socket`, or `web.listen_host`, `web.listen_port` (8087) and
   `web.trusted_proxies`), and `web.admin_base_url`, the config page's own address
-  (every form's origin is checked against it, the setup wizard's first).
+  (every form's origin is checked against it).
 - **The config page**, for everything else, kept in the database:
 
   | Page | Settings |
   |---|---|
-  | "System > CUCM Settings" | `cucm.publisher`, `cucm.api_user` and its password, `cucm.axl_version`, the CA certificate (pasted as PEM: `cucm.ca_pem`) |
   | "System > Remote Control Settings" | `phones.control_user` and its password, `phones.live_view_seconds` |
-  | "System > Configuration Site Access" | `web.admin_groups`, `web.admin_users`, `web.timezone`, `web.admin_refresh_seconds` |
 
-  Each page shows where each value comes from ("database" or "default"), checks
-  the values, and tests live what needs it before saving. Saved settings apply
-  when Cisco PRC restarts ("Restart Cisco PRC to Apply": systemd starts it again,
-  exit status 75); that logs everyone out and stops every live view.
+  The page shows where each value comes from ("database" or "default"), checks
+  the values, and tests the account live before saving it. Saved settings apply at
+  once, without a restart.
 
-`cisco-prc settings` lists every setting with its value and where it comes from,
-and whether the service would start in setup mode; for a password, only where it
-comes from.
+The connection to CUCM, the administrators and the time zone are cisco-apps', set once for
+every application (Navigation > Cisco Apps Administration).
+
+`cisco-prc settings` lists every setting with its value and where it comes from; for the
+password, only where it comes from.
 
 Passwords are kept in the database as they are, not encrypted: Cisco PRC makes
 the database and its `-wal` and `-shm` files readable by the `cisco-prc` user
@@ -397,17 +381,11 @@ back to a default silently.
 ## Commands
 
 ```bash
-cisco-prc setup-code                    # a one-time code for the config page's setup wizard (printed once,
-                                        # valid 60 min: --minutes; the previous code stops working);
-                                        # --if-needed: only while CUCM is not set up (the installer)
 cisco-prc settings                      # every setting the config page sets: its value, where it comes
-                                        # from (database, default); a password: where only
-cisco-prc check                         # CUCM (AXL, UDS, the admin list, the phones, RisPort70) and the
-                                        # database (in setup mode: says so first, and does not test CUCM)
-cisco-prc admins                        # who CUCM makes an admin of the config page, and how
-                                        # each password will be checked (AXL or UDS)
-cisco-prc admins test axluser           # check one admin's password with CUCM, once, as the
-                                        # login page will (a wrong one counts toward the lockout)
+                                        # from (database, default); the password: where only
+cisco-prc check                         # the shared login (cisco-apps), CUCM as Cisco PRC reads it (AXL, the
+                                        # phones, RisPort70) and the database: 1 if something does not work.
+                                        # --login: without CUCM
 cisco-prc phones [TEXT]                 # the desk phones: registration, IP address, controlled or not
 cisco-prc screenshot SEP... FILE.png    # one phone's screen, as the Remote Control page shows it
                                         # (counted with the service's refusals: it sends nothing
@@ -419,6 +397,7 @@ cisco-prc serve                         # the service (systemd runs it)
 
 Written from Cisco's documents and checked only against fakes; to check on a real cluster:
 
+- The change of cisco-apps' settings while Cisco PRC runs, on a real host.
 - CUCM's authentication service: its answer (`AUTHORIZED`, `UN-AUTHORIZED`,
   `ERROR`), its parameters (`UserID`, `Password`, `devicename`) and that it
   answers on port 8443 as on 8080.
@@ -433,8 +412,7 @@ Written from Cisco's documents and checked only against fakes; to check on a rea
 - `Dial:` with a leading `+` (Cisco's notes list only digits, `*`, `#`).
 - The Credential Policy of the remote control account on a real cluster
   ("Failed Logon", "Reset Failed Logon Attempts Every"): Cisco PRC assumes at
-  least 3 and 30 minutes. The pages copied from Cisco PDM and Cisco UMB (login,
-  CUCM Settings) say 5 failures: to check, and align in the three applications.
+  least 3 and 30 minutes.
 - The CUCM look of the new pages next to Cisco PDM's and Cisco UMB's.
 - The installer, on a real server.
 
@@ -442,9 +420,11 @@ Written from Cisco's documents and checked only against fakes; to check on a rea
 
 ```bash
 python3 -m venv .venv
+.venv/bin/pip install -e ../cisco-apps/client   # cisco-apps' library, from its clone
 .venv/bin/pip install -e '.[test]'
 .venv/bin/pytest
 ```
 
-The core (login, sessions, settings pages, setup wizard, installer) is copied
-from Cisco PDM and Cisco UMB; keep fixes in step with them.
+The login and the pages' common parts are cisco-apps' (`ciscoapps_client`). The settings
+page and the installer are copied from Cisco PDM and Cisco UMB; keep fixes in step with
+them.

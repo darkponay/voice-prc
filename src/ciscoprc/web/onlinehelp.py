@@ -16,15 +16,13 @@ from the fixed list TOPICS, never from the request's path: no other template can
 
 from __future__ import annotations
 
-import asyncio
 import importlib.metadata
 import logging
 import platform
 import socket
-import sqlite3
 import time
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import datetime
 from typing import TYPE_CHECKING
 
 from starlette.requests import Request
@@ -32,10 +30,9 @@ from starlette.responses import HTMLResponse, Response
 
 import ciscoprc
 from ciscoprc.plural import plural
-from ciscoprc.web.sessions import API_USER_FAILURES, IP_FAILURES, USER_FAILURES
 
 if TYPE_CHECKING:
-    from ciscoprc.web.sessions import Session
+    from ciscoapps_client import Session
 
 log = logging.getLogger(__name__)
 
@@ -65,10 +62,8 @@ SECTIONS = (
         Topic("about", "About Page"),
     )),
     Section("System Menu", (
-        Topic("administrators", "Administrators"),
-        Topic("cucm-settings", "CUCM Settings"),
+        Topic("settings-pages", "Settings of Cisco PRC"),
         Topic("remote-settings", "Remote Control Settings"),
-        Topic("site-access", "Configuration Site Access"),
     )),
     Section("Device Menu", (
         Topic("phones", "Find and List Phones"),
@@ -80,17 +75,16 @@ TOPICS = {topic.id: topic for section in SECTIONS for topic in section.topics}
 # “This Page”: the topic of each page, by its template (topic_for()).
 BY_TEMPLATE = {
     "about.html": "about",
-    "admins.html": "administrators",
     "phones.html": "phones",
     "phone.html": "remote-control",
 }
-BY_SETTINGS_PAGE = {"cucm": "cucm-settings", "remote": "remote-settings", "access": "site-access"}
+BY_SETTINGS_PAGE = {"remote": "remote-settings"}
 BY_LIST: dict[str, str] = {"phones": "phones"}  # a 404 page, by the list it leads back to
 
 
 def topic_for(template: str, context: dict) -> str | None:
     """The help topic of a page (“Help > This Page”), from its template and what it shows;
-    None for a page without one (the setup wizard, the login page): “Contents”."""
+    None for a page without one: “Contents”."""
     if template == "settings.html":
         page = context.get("page")
         return BY_SETTINGS_PAGE.get(getattr(page, "name", ""))
@@ -160,8 +154,7 @@ class HelpPages:
         if refused is not None:
             return refused
         state = self.state
-        # What Cisco PRC reads in CUCM: the admin list (by the admins job, or again on demand).
-        read = state.admins_age()
+        read = state.phones_age()  # what Cisco PRC reads in CUCM: the phones
         return self._render(
             "about.html",
             session,
@@ -171,20 +164,11 @@ class HelpPages:
             python=platform.python_version(),
             host=socket.gethostname(),
             cucm_age=age(time.time() - read) if read is not None else None,
+            cucm_set=state.cucm is not None,
             # Not read yet: starting, or every read failed so far (the job keeps its last error).
-            cucm_failing=bool((state.jobs.get("admins") or {}).get("error")),
+            cucm_failing=bool((state.jobs.get("phones") or {}).get("error")),
             previous_login=session.previous_login,
         )
-
-    async def _record_login(self, userid: str, address: str) -> tuple[str, str] | None:
-        """Store a successful login (the About page's "last logged in"); returns the one
-        before it. A database error is logged: the login itself goes on."""
-        try:
-            return await asyncio.to_thread(self.state.store.record_login, userid, datetime.now(UTC).isoformat(),
-                                           address)
-        except sqlite3.Error as exc:
-            log.warning("could not store the login of %s: %s", userid, exc)
-            return None
 
     # ----- the online help ----------------------------------------------------------------
 
@@ -216,7 +200,8 @@ class HelpPages:
         help_url = self.base + HELP_PATH
         html = self._env.get_template("help.html").render(
             base=self.base,
-            css=f"{self.base}/static/cisco-prc.css?v={self._css_version}",
+            css=self._css_url,
+            apps_help=f"{self.site}/cisco-apps/help",
             help_url=help_url,
             sections=sections,
             topic=topic.id if topic is not None else None,
@@ -224,9 +209,5 @@ class HelpPages:
             content=content,
             missing=status == 404,
             session=session,
-            # The login limits, as the login page says them (help/login.html).
-            user_failures=USER_FAILURES,
-            api_user_failures=API_USER_FAILURES,
-            ip_failures=IP_FAILURES,
         )
         return HTMLResponse(html, status_code=status, headers=self._headers)

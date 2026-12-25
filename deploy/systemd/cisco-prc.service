@@ -1,6 +1,7 @@
 [Unit]
 Description=Cisco PRC (Cisco Phone Remote Control: the screens and keys of Cisco IP phones)
-After=network-online.target
+# cisco-apps: the login, and CUCM's settings. Cisco PRC starts without it, with the settings it last gave.
+After=network-online.target cisco-apps.service
 Wants=network-online.target
 
 [Service]
@@ -10,8 +11,6 @@ Group=cisco-prc
 ExecStart=/opt/cisco-prc/venv/bin/cisco-prc --config /etc/cisco-prc/config.toml serve
 Restart=on-failure
 RestartSec=5
-# A restart asked for by the config page (settings saved there) exits with 75: started again.
-RestartForceExitStatus=75
 UMask=0027
 
 # /run/cisco-prc: the Unix socket Apache connects to (web.listen_socket).

@@ -12,7 +12,7 @@ kept in memory, so that no page waits for AXL:
   that is not one of them (see remote.py): a refusal could only count as a failed logon.
 
 The only text put into SQL is the remote control account's user ID, lower-cased and quoted
-by admins.sql_names(), which refuses quotes and control characters. Every query is paged
+by names.sql_names(), which refuses quotes and control characters. Every query is paged
 (sql_all) and ordered by a unique key.
 
 Device names are compared in upper case (CUCM device names are case-insensitive): Phone.key.
@@ -26,7 +26,7 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
-from ciscoprc.cucm.admins import APPLICATION, END, sql_names
+from ciscoprc.cucm.names import APPLICATION, END, sql_names
 
 if TYPE_CHECKING:
     from ciscoprc.cucm.axl import AxlClient
@@ -112,8 +112,9 @@ ORDER BY m.pkid
 # What the account is, as the pages and the log say it.
 NO_ACCOUNT = "none"  # phones.control_user is empty: remote control is off
 MISSING = "missing"  # no such CUCM user
-BOTH = "both"  # an application user and an end user of the same ID: left out (as admins.py does)
+BOTH = "both"  # an application user and an end user of the same ID: left out
 INACTIVE = "inactive"  # an end user that is not active (an LDAP user gone from the directory)
+NOT_READ = "not read yet"  # the account was just changed on the settings page: CUCM is being asked
 
 
 @dataclass(frozen=True)
@@ -152,7 +153,7 @@ class Phone:
 class Inventory:
     phones: dict[str, Phone] = field(default_factory=dict)  # by Phone.key
     account: str = ""  # phones.control_user as configured ("" = remote control off)
-    kind: str = NO_ACCOUNT  # APPLICATION, END, or NO_ACCOUNT, MISSING, BOTH, INACTIVE
+    kind: str = NO_ACCOUNT  # APPLICATION, END, or NO_ACCOUNT, MISSING, BOTH, INACTIVE, NOT_READ
     controlled: frozenset[str] = frozenset()  # the Phone.key of the account's Controlled Devices
     loaded_at: float = field(default_factory=time.monotonic)
 
@@ -254,6 +255,9 @@ def account_problem(inventory: Inventory) -> str | None:
     if inventory.kind == NO_ACCOUNT:
         return ("No remote control account is set: set one on System > Remote Control Settings (see the README, "
                 "“CUCM setup”).")
+    if inventory.kind == NOT_READ:
+        return f"Cisco PRC is reading in CUCM which phones the remote control account {user} controls: refresh the " \
+               "page in a moment."
     if inventory.kind == MISSING:
         return f"The remote control account {user} is not a CUCM user: create it, or correct it on System > Remote " \
                "Control Settings."

@@ -14,7 +14,7 @@ CUCM answers in plain text:
   Credential Policy), the account is locked or expired, or it does not control the device;
 - ERROR: anything else (an unknown device, say).
 
-As cucm/logins.py: one request, never retried, from a new HTTP client without cookies; a value
+One request, never retried, from a new HTTP client without cookies; a value
 CUCM cannot take is refused before anything is sent; the password goes in the POST body (never in
 the URL, which CUCM's access log keeps).
 """
@@ -25,9 +25,8 @@ import ssl
 
 import httpx
 
-from ciscoprc.cucm.logins import valid_password
+from ciscoprc.cucm.names import valid_password, valid_userid
 from ciscoprc.cucm.soap import url_host
-from ciscoprc.cucm.uds import valid_userid
 
 PATH = "/ccmcip/authenticate.jsp"
 AUTHORIZED = "authorized"

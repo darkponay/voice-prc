@@ -12,7 +12,8 @@ account's lockout each time CUCM refuses it. CUCM's Default Credential Policy lo
 after 3 failed logons. Cisco PRC causes at most LIMIT (2) of them in a streak (refusals add up
 until QUIET_SECONDS pass without one), whatever sends the password: the phones, or "Test
 Account" on System > Remote Control Settings, or "cisco-prc screenshot". One count per account
-(FailureBook), kept in the database: a restart does not reset it, and the service and the
+(FailureBook), kept in the database: neither a restart nor a new password resets it (only CUCM accepting
+the account, or the end of the streak), and the service and the
 command line read each other's refusals (at most SYNC_SECONDS late):
 - while the count is LIMIT, nothing is sent, neither to a phone nor to CUCM's authentication
   service, until the streak ends;
@@ -45,6 +46,7 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
 from ciscoprc.cucm.soap import AUTH_RETRY_SECONDS
+from ciscoprc.inuse import InUse
 from ciscoprc.phone import image
 from ciscoprc.phone.client import ItemResult, PhoneClient, PhoneError, PhoneRefused
 
@@ -60,12 +62,13 @@ MAX_PARALLEL = 2  # requests to the phones at once, once a phone accepted the ac
 WAIT_SECONDS = 10.0  # a request waits at most this for its turn, then is refused with nothing sent
 SETTLE_SECONDS = 0.6  # after a key, the phone redraws its screen within this (the screenshot that follows)
 STILL_CONTROLS_SECONDS = 8.0  # after a refusal: how long CUCM may take to say whether the phone is still controlled
-STORE_PREFIX = "remote:"  # the streaks' key in Store's login_failure table (":" is never in a CUCM user ID)
 SYNC_SECONDS = 1.0  # the count is read again from the database at most this often (another process's refusals)
 
 NOT_SET_UP = ("Remote control is not set up: no remote control account or no password (System > Remote Control "
               "Settings).")
 BUSY = "The phones are busy with other requests: nothing was sent. Try again in a moment."
+CHANGED = "The remote control account was changed meanwhile: nothing was sent to {phone}. Try again."
+REPLACED = "The remote control account was changed while {phone} answered: try again."
 NO_LONGER_CONTROLLED = ("{phone} refused the remote control account {user}: CUCM says the account no longer controls "
                         "it (its Controlled Devices). Nothing more is sent to it.")
 
@@ -91,8 +94,8 @@ def _now() -> str:
 
 class FailureBook:
     """The refusals of each remote control account, by user ID: the current streak (count, last
-    refusal as time.time()), in memory and in the database (Store.record_login_failure, under
-    STORE_PREFIX). Shared by the phones (Remote) and the settings page's test."""
+    refusal as time.time()), in memory and in the database (Store.record_refusal). Shared by the
+    phones (Remote) and the settings page's test."""
 
     def __init__(self, store: Store | None = None, *, clock: Callable[[], float] = time.time) -> None:
         self._store = store
@@ -106,12 +109,11 @@ class FailureBook:
         """The streaks stored in the database (by any process), less those that ended."""
         now = self._clock()
         try:
-            rows = self._store.login_failures(now - QUIET_SECONDS)
+            rows = self._store.refusals(now - QUIET_SECONDS)
         except sqlite3.Error as exc:
             log.warning("remote control: could not read the remote control accounts' refusals: %s", exc)
             return {}
-        return {key[len(STORE_PREFIX):]: (int(count), min(last_at, now))
-                for key, count, last_at in rows if key.startswith(STORE_PREFIX) and count > 0}
+        return {key: (int(count), min(last_at, now)) for key, count, last_at in rows if count > 0}
 
     def _merge(self, stored: dict[str, tuple[int, float]]) -> None:
         for key, (count, last_at) in stored.items():
@@ -172,22 +174,23 @@ class FailureBook:
             return
         try:
             if count is None:
-                await asyncio.to_thread(self._store.clear_login_failure, STORE_PREFIX + key)
+                await asyncio.to_thread(self._store.clear_refusals, key)
             else:
-                await asyncio.to_thread(self._store.record_login_failure, STORE_PREFIX + key, count, last_at)
+                await asyncio.to_thread(self._store.record_refusal, key, count, last_at)
         except sqlite3.Error as exc:
             log.warning("remote control: could not store the refusals of %s: %s", key, exc)
 
 
 class Remote:
-    """The phones' screens and keys, through one PhoneClient (the remote control account)."""
+    """The phones' screens and keys, through one PhoneClient (the remote control account), which use() replaces."""
 
-    def __init__(self, client: PhoneClient | None, *, book: FailureBook | None = None,
+    def __init__(self, client: PhoneClient | None, *, why: str = NOT_SET_UP, book: FailureBook | None = None,
                  retry_seconds: float = AUTH_RETRY_SECONDS, wait_seconds: float = WAIT_SECONDS,
                  clock: Callable[[], float] = time.monotonic,
                  still_controls: Callable[[str], Awaitable[bool | None]] | None = None) -> None:
-        self.client = client  # None: no remote control account or no password (nothing is ever sent)
-        self.user = client.user if client is not None else ""
+        # None: no remote control account, no password... (`why`): nothing is ever sent.
+        self._phones: InUse[PhoneClient] | None = None if client is None else InUse(client)
+        self.why = why
         self.book = book if book is not None else FailureBook()
         # After a phone refused the account: why (the phone's words), and until when nothing is sent.
         self.refused: str | None = None
@@ -201,11 +204,42 @@ class Remote:
         self._clock = clock
         self._sending = 0  # requests that may carry the password now (phones, and this account's test)
         self._changed_event = asyncio.Event()  # set (and replaced) when a turn ends
-        self._epoch = 0  # one more at each refusal: an answer to a request sent before it decides nothing
+        # One more at each refusal and at each new account: an answer to a request sent before it decides nothing.
+        self._epoch = 0
         self._shot_locks: dict[str, asyncio.Lock] = {}
         self._key_locks: dict[str, asyncio.Lock] = {}
         self._key_gen: dict[str, int] = {}  # by phone: one more around each key (a screenshot then is not kept)
         self._shots: dict[str, tuple[float, int, Screen]] = {}
+
+    @property
+    def client(self) -> PhoneClient | None:
+        return None if self._phones is None else self._phones.thing
+
+    @property
+    def user(self) -> str:
+        return "" if self._phones is None else self._phones.thing.user
+
+    async def use(self, client: PhoneClient | None, why: str = NOT_SET_UP) -> None:
+        """Another account, or another password (saved on System > Remote Control Settings), at once. The pause was
+        the old one's; the refusals already counted stay (self.book, by account). A request in progress ends with the
+        old client, which is closed after the last one."""
+        old, self._phones = self._phones, None if client is None else InUse(client)
+        self.why = why
+        self.refused = None
+        self._paused_until = 0.0
+        self.accepted = False
+        self._epoch += 1
+        self._changed()
+        if old is not None:
+            await old.retire()
+
+    def lift_pause(self) -> None:
+        """CUCM accepted the account after a phone refused it: the next request tries again, one at a time."""
+        if self.refused is not None:
+            log.warning("remote control: CUCM accepts the account %s again", self.user)
+            self.refused = None
+            self._paused_until = 0.0
+            self._changed()
 
     async def aclose(self) -> None:
         if self.client is not None:
@@ -224,7 +258,7 @@ class Remote:
             return (f"A phone refused the remote control account {self.user} ({self.refused}): its password is no "
                     "longer the one CUCM has, or the account is locked. Cisco PRC sends nothing to the phones for "
                     f"{minutes} more minute(s), so that CUCM does not lock it. If the password changed in CUCM, save "
-                    "the new one on System > Remote Control Settings, then restart Cisco PRC.")
+                    "the new one on System > Remote Control Settings: Cisco PRC uses it at once.")
         return (f"CUCM refused the remote control account {self.user} {self.book.count(self.user)} times in a row "
                 "(by the phones, or “Test Account” on System > Remote Control Settings): Cisco PRC sends nothing with "
                 f"it for {minutes} more minute(s), so that CUCM does not lock it.")
@@ -289,15 +323,20 @@ class Remote:
         finally:
             self._done()
 
-    async def _guarded(self, phone: str, work, deadline: float):
-        """Run one request to a phone in its turn (the account's count, its pause)."""
-        if self.client is None:
-            raise RemoteError(NOT_SET_UP, status=503)
+    async def _guarded(self, phone: str, work, deadline: float, user: str):
+        """Run one request to a phone, work(client), in its turn (the account's count, its pause). `user`: the
+        account when the request was made. Another one since then may not control this phone, which would refuse it:
+        nothing is sent. The same one with a new password goes on."""
         epoch = await self._take(deadline)
+        phones = self._phones
+        if phones is None or phones.thing.user.casefold() != user.casefold():
+            self._done()
+            raise RemoteError(self.why if phones is None else CHANGED.format(phone=phone), status=503)
         try:
-            result = await work()
+            async with phones.use() as client:
+                result = await work(client)
         except PhoneRefused as exc:
-            await self._phone_refused(phone, exc, epoch)  # releases the turn, raises RemoteError
+            await self._phone_refused(phone, exc, epoch, phones)  # releases the turn, raises RemoteError
             raise  # not reached
         except PhoneError as exc:
             self._done()
@@ -321,28 +360,35 @@ class Remote:
         self.accepted = True
         await self.book.accepted(self.user)
 
-    async def _phone_refused(self, phone: str, exc: PhoneRefused, epoch: int) -> None:
+    async def _phone_refused(self, phone: str, exc: PhoneRefused, epoch: int, phones: InUse[PhoneClient]) -> None:
         """A phone refused the account: count it, then pause every phone, unless CUCM says the
-        account no longer controls that phone. Keeps the request's turn until decided. Raises."""
+        account no longer controls that phone, or the account (or its password) was replaced
+        meanwhile. Keeps the request's turn until decided. Raises."""
+        user = phones.thing.user
         try:
-            if epoch == self._epoch:
-                self._epoch += 1
-            self.accepted = False
-            count = await self.book.refused(self.user)
+            if phones is self._phones:
+                if epoch == self._epoch:
+                    self._epoch += 1
+                self.accepted = False
+            count = await self.book.refused(user)
             controlled = None
-            if self.still_controls is not None:
+            if phones is self._phones and self.still_controls is not None:
                 try:
                     controlled = await asyncio.wait_for(self.still_controls(phone), STILL_CONTROLS_SECONDS)
                 except Exception as error:  # noqa: BLE001 - then the refusal pauses every phone
-                    log.warning("remote control: could not read again whether %s controls %s: %s", self.user,
+                    log.warning("remote control: could not read again whether %s controls %s: %s", user,
                                 phone, error)
+            if phones is not self._phones:
+                log.warning("remote control: %s refused the account %s with the password used until now (refusal %d "
+                            "of %d in a row)", phone, user, count, LIMIT)
+                raise RemoteError(REPLACED.format(phone=phone), status=503)
             if controlled is False:
                 log.warning("remote control: %s refused the account %s, which no longer controls it in CUCM "
-                            "(refusal %d of %d in a row)", phone, self.user, count, LIMIT)
-                raise RemoteError(NO_LONGER_CONTROLLED.format(phone=phone, user=self.user), status=409)
+                            "(refusal %d of %d in a row)", phone, user, count, LIMIT)
+                raise RemoteError(NO_LONGER_CONTROLLED.format(phone=phone, user=user), status=409)
             if self.refused is None:
                 log.error("remote control: %s refused the account %s (%s): nothing is sent to the phones for "
-                          "%d minutes (refusal %d of %d in a row)", phone, self.user, exc,
+                          "%d minutes (refusal %d of %d in a row)", phone, user, exc,
                           self._retry_seconds // 60, count, LIMIT)
             self.refused = str(exc)
             self._paused_until = self._clock() + self._retry_seconds
@@ -363,7 +409,8 @@ class Remote:
     async def screenshot(self, phone: str, ip: str) -> Screen:
         """The phone's screen now (or less than REUSE_SECONDS ago, no key since), as a PNG."""
         if self.client is None:
-            raise RemoteError(NOT_SET_UP, status=503)
+            raise RemoteError(self.why, status=503)
+        user = self.user
         key = phone.upper()
         deadline = asyncio.get_running_loop().time() + self._wait_seconds
         lock = self._shot_locks.setdefault(key, asyncio.Lock())
@@ -374,14 +421,14 @@ class Remote:
             if kept is not None and self._clock() - kept[0] < REUSE_SECONDS and kept[1] == gen and kept[2].ip == ip:
                 return kept[2]
 
-            async def take():
-                data, _kind = await self.client.screenshot(ip)
+            async def take(client: PhoneClient):
+                data, _kind = await client.screenshot(ip)
                 try:
                     return await asyncio.to_thread(image.to_png, data)
                 except image.ImageError as exc:
                     raise RemoteError(f"{phone}: {exc}.") from None
 
-            picture = await self._guarded(phone, take, deadline)
+            picture = await self._guarded(phone, take, deadline, user)
             screen = Screen(picture, _now(), ip)
             if self._key_gen.get(key, 0) == gen:  # no key meanwhile: the screen is current
                 self._shots[key] = (self._clock(), gen, screen)
@@ -393,7 +440,8 @@ class Remote:
         """Send these URIs (phone/keys.py: keys, a number to dial) to the phone, logged with `who`.
         Refused with nothing sent if its turn does not come within WAIT_SECONDS."""
         if self.client is None:
-            raise RemoteError(NOT_SET_UP, status=503)
+            raise RemoteError(self.why, status=503)
+        user = self.user
         key = phone.upper()
         sent = ", ".join(uris)
         deadline = asyncio.get_running_loop().time() + self._wait_seconds
@@ -407,7 +455,7 @@ class Remote:
             self._key_gen[key] = self._key_gen.get(key, 0) + 1
             self._shots.pop(key, None)
             try:
-                results = await self._guarded(phone, lambda: self.client.execute(ip, uris), deadline)
+                results = await self._guarded(phone, lambda client: client.execute(ip, uris), deadline, user)
             except RemoteError as exc:
                 log.warning("remote control: %s sent %s to %s: not done: %s", who, sent, phone, exc)
                 raise

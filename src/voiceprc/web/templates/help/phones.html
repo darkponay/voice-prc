@@ -1,0 +1,42 @@
+<h2>Find and List Phones</h2>
+<p>Device > Phone lists the desk phones of CUCM, as PRC last read them: every 5 minutes for the phones
+themselves (AXL), every minute for their registration (RisPort70). The Status box says when CUCM was last read. The page is
+read-only: the phones are configured in Cisco Unified CM Administration. Click a device name to open its
+<a href="{{ help_url }}/remote-control">Remote Control</a> page.</p>
+
+<h3>The list</h3>
+<dl>
+  <dt>Device Name(Line)</dt>
+  <dd>The phone's device name in CUCM (SEP followed by its MAC address).</dd>
+  <dt>Description, Device Type, Device Pool</dt>
+  <dd>As in CUCM.</dd>
+  <dt>Directory Numbers</dt>
+  <dd>The phone's lines, in the order of its line buttons.</dd>
+  <dt>Status</dt>
+  <dd>Registered (with the CUCM node), PartiallyRegistered, UnRegistered, Rejected, or Unknown when RisPort70
+    does not know the phone (never registered since CUCM started) or has not been read for 15 minutes.</dd>
+  <dt>IPv4 Address</dt>
+  <dd>The address RisPort70 gives for the phone: the only address PRC sends requests to.</dd>
+  <dt>Remote Control</dt>
+  <dd>Controlled when the remote control account controls the phone in CUCM (one of its Controlled Devices):
+    only those phones show their screen and take keys.</dd>
+</dl>
+<p>Search by device name, description, directory number, device type, device pool, owner user ID or IP address;
+sort by any column.</p>
+
+<h3>A phone is missing, or not controlled</h3>
+<ul>
+  <li>Only desk phones are listed: Jabber, CTI ports and other devices without a screen to read are not.</li>
+  <li>A phone added in CUCM, or added to the remote control account's Controlled Devices, shows at the next
+    read (5 minutes at most); opening its page reads CUCM again sooner.</li>
+  <li>The Status box says when the remote control account is missing, inactive, or controls no phone at all.</li>
+  <li>It also says why PRC cannot read CUCM: CUCM not set up on Voice Apps Administration, its account refused, or a
+    role this account lacks (see <a href="{{ help_url }}/settings-pages">Settings of PRC</a>). The list stays as it was
+    last read.</li>
+</ul>
+
+<h3>Related Topics</h3>
+<ul>
+  <li><a href="{{ help_url }}/remote-control">Remote Control</a></li>
+  <li><a href="{{ help_url }}/remote-settings">Remote Control Settings</a></li>
+</ul>

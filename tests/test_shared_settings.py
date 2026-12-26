@@ -1,5 +1,5 @@
-"""cisco-apps' settings, taken while the service runs: CUCM's clients replaced without a restart, the reads in progress, the
-memory of a refused password, a start without cisco-apps, a CUCM that is not set up; and the remote control account, applied
+"""voice-apps' settings, taken while the service runs: CUCM's clients replaced without a restart, the reads in progress, the
+memory of a refused password, a start without voice-apps, a CUCM that is not set up; and the remote control account, applied
 as soon as it is saved (inuse.py, cucm/clients.py, server.State)."""
 
 from __future__ import annotations
@@ -12,18 +12,18 @@ import sqlite3
 
 import httpx
 import pytest
-from ciscoapps_client import Settings
-from ciscoapps_client.testing import PUBLISHER, FakeCiscoApps
+from voiceapps_client import Settings
+from voiceapps_client.testing import PUBLISHER, FakeVoiceApps
 
-from ciscoprc import server as server_module
-from ciscoprc.cucm import clients as clients_module
-from ciscoprc.cucm import phones
-from ciscoprc.cucm.axl import AxlClient
-from ciscoprc.cucm.clients import CucmClients, CucmNotSet, Guards, connection, missing
-from ciscoprc.cucm.risport import RisClient, Selection
-from ciscoprc.cucm.soap import AUTH_RETRY_SECONDS
-from ciscoprc.inuse import InUse
-from ciscoprc.server import NO_PASSWORD, State, kept_settings
+from voiceprc import server as server_module
+from voiceprc.cucm import clients as clients_module
+from voiceprc.cucm import phones
+from voiceprc.cucm.axl import AxlClient
+from voiceprc.cucm.clients import CucmClients, CucmNotSet, Guards, connection, missing
+from voiceprc.cucm.risport import RisClient, Selection
+from voiceprc.cucm.soap import AUTH_RETRY_SECONDS
+from voiceprc.inuse import InUse
+from voiceprc.server import NO_PASSWORD, State, kept_settings
 from tests.fakecucm import (
     API_PASSWORD,
     API_USER,
@@ -78,7 +78,7 @@ def running(state, work):
 
 
 async def saved(state, fake, **values):
-    """Somebody saves CUCM's settings on Cisco Apps Administration, and a page of Cisco PRC is opened: seen at once."""
+    """Somebody saves CUCM's settings on Voice Apps Administration, and a page of PRC is opened: seen at once."""
     fake.set_cucm(**values)
     await state.apps.session(fake.log_in())
     await until(lambda: state.shared.version == fake.version and not state._changing.locked())
@@ -86,7 +86,7 @@ async def saved(state, fake, **values):
 
 @pytest.fixture
 def fake():
-    return FakeCiscoApps("cisco-prc", password=True, timezone="Europe/Paris")
+    return FakeVoiceApps("voice-prc", password=True, timezone="Europe/Paris")
 
 
 @pytest.fixture
@@ -138,7 +138,7 @@ def test_a_client_replaced_is_closed_at_the_end_of_its_last_use():
 # ----- the clients ------------------------------------------------------------------------------
 
 
-def test_the_clients_are_made_of_cisco_apps_settings(fake):
+def test_the_clients_are_made_of_voice_apps_settings(fake):
     settings = settings_of(fake)
     clients = CucmClients(settings, Guards().of(settings))
     assert clients.axl.url == f"https://{PUBLISHER}:8443/axl/" and clients.axl.version == "15.0"
@@ -162,7 +162,7 @@ def test_what_the_clients_are_made_of():
 @pytest.mark.parametrize("settings, text", [
     (Settings(), clients_module.NOT_TOLD),
     (Settings(version=1), clients_module.NOT_SET_UP),
-    (Settings(version=1, publisher=PUBLISHER), clients_module.NO_ACCOUNT),  # cucm_password is not true for Cisco PRC
+    (Settings(version=1, publisher=PUBLISHER), clients_module.NO_ACCOUNT),  # cucm_password is not true for PRC
     (Settings(version=1, publisher=PUBLISHER, api_user=API_USER), clients_module.NO_ACCOUNT),
     (Settings(version=1, publisher=PUBLISHER, api_user=API_USER, password="x"), ""),
 ])
@@ -191,7 +191,7 @@ def test_a_refused_password_is_remembered_whatever_the_clients():
 # ----- the settings change while the service runs -----------------------------------------------
 
 
-def test_the_first_start_reads_cucm_as_soon_as_cisco_apps_gives_its_settings(make, fake, caplog):
+def test_the_first_start_reads_cucm_as_soon_as_voice_apps_gives_its_settings(make, fake, caplog):
     caplog.set_level(logging.INFO)
     fake.down = True
     state = make(told=False)
@@ -209,17 +209,17 @@ def test_the_first_start_reads_cucm_as_soon_as_cisco_apps_gives_its_settings(mak
 
     running(state, work)
     assert Settings.load(state.store.shared_settings()) == settings_of(fake)
-    assert "account cisco-apps-api, time zone Europe/Paris" in caplog.text and API_PASSWORD not in caplog.text
+    assert "account voice-apps-api, time zone Europe/Paris" in caplog.text and API_PASSWORD not in caplog.text
 
 
-def test_a_start_without_cisco_apps_reads_cucm_with_the_settings_it_last_gave(make, fake):
+def test_a_start_without_voice_apps_reads_cucm_with_the_settings_it_last_gave(make, fake):
     state = make()
     fake.down = True
 
     async def work():
         await until(lambda: state.registrations_at is not None)
         assert state.inventory.phones and state.cucm.thing.publisher == PUBLISHER
-        assert state.health()["login (cisco-apps)"] == "does not answer" and state.health()["ready"] is False
+        assert state.health()["login (voice-apps)"] == "does not answer" and state.health()["ready"] is False
         fake.down = False
         fake.set_cucm()  # it answers again, with the same settings of CUCM: the watch's next question
         await state.take_settings(await state.apps.settings())
@@ -339,16 +339,16 @@ def test_registrations_read_in_the_cucm_before_are_dropped(make, fake):
     asyncio.run(go())
 
 
-def test_cisco_apps_not_set_up_any_more_changes_nothing(make, fake, monkeypatch, caplog):
+def test_voice_apps_not_set_up_any_more_changes_nothing(make, fake, monkeypatch, caplog):
     """Installed again, its wizard not done yet: the settings it gave before stay in use."""
-    monkeypatch.setattr("ciscoapps_client.WATCH_SECONDS", 0.02)
+    monkeypatch.setattr("voiceapps_client.WATCH_SECONDS", 0.02)
     cucm = FakeCucm(*cluster(PHONE))
     state = make(cucm)
 
     async def work():
         await until(lambda: state.registrations_at is not None)
         fake.set_cucm(publisher="", api_user="", password="")
-        await until(lambda: "CUCM is no longer set up in cisco-apps" in caplog.text)
+        await until(lambda: "CUCM is no longer set up in voice-apps" in caplog.text)
         await asyncio.sleep(0.1)
         assert state.cucm is not None and state.shared.publisher == PUBLISHER and cucm.closed == [False]
 
@@ -365,7 +365,7 @@ def test_cucms_account_taken_away_stops_the_reads_until_it_is_given_again(make, 
         await saved(state, fake, api_user="", password="")  # cucm_password no longer in the product file
         assert state.cucm is None and state.cucm_missing == clients_module.NO_ACCOUNT and cucm.closed == [True]
         await until(lambda: state.jobs.get("phones", {}).get("waiting"))
-        with pytest.raises(CucmNotSet, match="gives Cisco PRC no CUCM account"):
+        with pytest.raises(CucmNotSet, match="gives PRC no CUCM account"):
             async with state.cucm_in_use():
                 pass
         assert await state.still_controls(PHONE) is None and state.cucm_retry_at() is None
@@ -376,7 +376,7 @@ def test_cucms_account_taken_away_stops_the_reads_until_it_is_given_again(make, 
 
     caplog.set_level(logging.INFO)
     running(state, work)
-    assert "phones refresh waiting: cisco-apps gives Cisco PRC no CUCM account" in caplog.text
+    assert "phones refresh waiting: voice-apps gives PRC no CUCM account" in caplog.text
 
 
 def test_a_certificate_that_cannot_be_loaded_is_said_and_corrected_live(make, fake):
@@ -447,7 +447,7 @@ class Network:
 
 
 def test_a_refused_password_is_sent_once_and_a_corrected_one_at_once(make, fake, caplog):
-    net = Network(good="New-Pa55word!")  # changed in CUCM, not in cisco-apps yet
+    net = Network(good="New-Pa55word!")  # changed in CUCM, not in voice-apps yet
     state = make(net.clients)
 
     async def work():
@@ -469,7 +469,7 @@ def test_a_refused_password_is_sent_once_and_a_corrected_one_at_once(make, fake,
         assert {password for *_, password in net.sent[1:]} == {"New-Pa55word!"} and state.cucm_retry_at() is None
         assert "paused" not in state.jobs["phones"]
 
-        # The old one again by mistake: Cisco PRC remembers that CUCM refused it.
+        # The old one again by mistake: PRC remembers that CUCM refused it.
         count = len(net.sent)
         await saved(state, fake, password=API_PASSWORD)
         await until(lambda: state.jobs.get("phones", {}).get("paused"))
@@ -502,7 +502,7 @@ def test_one_request_tries_again_after_the_pause(make):
 
 
 def remote_state(make, **more):
-    """Cisco PRC with its remote control account; `made`: the phones' clients, (user, password, FakePhones)."""
+    """PRC with its remote control account; `made`: the phones' clients, (user, password, FakePhones)."""
     made = []
 
     def phones_client(user, password):
@@ -516,8 +516,8 @@ def remote_state(make, **more):
     return make(phones=phones_client, **more), made
 
 
-def test_the_remote_control_account_is_never_the_account_of_cisco_apps(make, fake):
-    """The phones receive its password in clear, and cisco-apps' account reads the whole of CUCM."""
+def test_the_remote_control_account_is_never_the_account_of_voice_apps(make, fake):
+    """The phones receive its password in clear, and voice-apps' account reads the whole of CUCM."""
     state, made = remote_state(make)
     assert [m[:2] for m in made] == [(CONTROL_USER, CONTROL_PASSWORD)] and state.remote.user == CONTROL_USER
 
@@ -598,5 +598,5 @@ def test_everything_is_closed_at_the_end(make):
         state.store.settings()
 
 
-def test_the_service_is_the_one_cisco_apps_knows():
-    assert server_module.APP == "cisco-prc" and State.__init__.__kwdefaults__["clients"] is CucmClients
+def test_the_service_is_the_one_voice_apps_knows():
+    assert server_module.APP == "voice-prc" and State.__init__.__kwdefaults__["clients"] is CucmClients

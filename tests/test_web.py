@@ -1,38 +1,38 @@
 """The config page (administrators only): the host's common login, CSRF, the header, the menus. What every application does
-alike (who may see a page, Logout, the inactivity box, how a page looks) is tested with the library, in cisco-apps; here,
-that Cisco PRC uses it."""
+alike (who may see a page, Logout, the inactivity box, how a page looks) is tested with the library, in voice-apps; here,
+that PRC uses it."""
 
 import dataclasses
 import re
 
 import pytest
-from ciscoapps_client import COOKIE
-from ciscoapps_client.reading import read
-from ciscoapps_client.testing import APPS, PUBLISHER, FakeCiscoApps
+from voiceapps_client import COOKIE
+from voiceapps_client.reading import read
+from voiceapps_client.testing import APPS, PUBLISHER, FakeVoiceApps
 from starlette.testclient import TestClient
 
-from ciscoprc import config
-from ciscoprc.server import create_app
-from ciscoprc.web.settings import SETTINGS_BODY
-from ciscoprc.web.views import AdminViews
+from voiceprc import config
+from voiceprc.server import create_app
+from voiceprc.web.settings import SETTINGS_BODY
+from voiceprc.web.views import AdminViews
 from tests.fakecucm import BASE, EXAMPLE, SITE, make_state
 
 ORIGIN = {"Origin": SITE}
-LOGIN = f"{SITE}/?app=cisco-prc"  # the host's login page, Cisco PRC chosen
+LOGIN = f"{SITE}/?app=voice-prc"  # the host's login page, PRC chosen
 PERSON = {"Accept": "text/html"}  # a browser that opens a page: a refusal is one too; for a program, a line of text
 
 
 def browser(app, fake):
     """A browser behind Apache's HTTPS site; login() gives it a session of `fake`."""
-    client = TestClient(app, base_url=SITE, headers={"X-Cisco-Prc-Https": "1"}, follow_redirects=False)
+    client = TestClient(app, base_url=SITE, headers={"X-Voice-Prc-Https": "1"}, follow_redirects=False)
     client.fake = fake
     return client
 
 
 @pytest.fixture
 def web(tmp_path):
-    """(the browser, the state, the stand-in for cisco-apps, the views)"""
-    fake = FakeCiscoApps("cisco-prc", password=True)
+    """(the browser, the state, the stand-in for voice-apps, the views)"""
+    fake = FakeVoiceApps("voice-prc", password=True)
     state = make_state(tmp_path, fake=fake)
     admin = AdminViews(state)
     yield browser(create_app(state, run_jobs=False, admin=admin), fake), state, fake, admin
@@ -40,7 +40,7 @@ def web(tmp_path):
 
 
 def login(client, user="bjones", name="Bob Jones", **more):
-    """Somebody logs in on the host's login page, and lands on Cisco PRC's home page."""
+    """Somebody logs in on the host's login page, and lands on PRC's home page."""
     if COOKIE in client.cookies:
         client.cookies.delete(COOKIE)
     client.cookies.set(COOKIE, client.fake.log_in(user, name, **more), domain="testserver.local", path="/")
@@ -57,7 +57,7 @@ def csrf_of(admin):
 
 
 def show(client, path, **params):
-    """A page, as its reader sees it (ciscoapps_client.reading)."""
+    """A page, as its reader sees it (voiceapps_client.reading)."""
     return read(client.get(f"/ui{path}", params=params or None))
 
 
@@ -68,13 +68,13 @@ def test_plain_http_is_refused(web):
     client, *_ = web
     login(client)
     for path in ("/ui/", "/ui/about", "/ui/go?to=phones", "/ui/session"):
-        assert client.get(path, headers={"X-Cisco-Prc-Https": ""}).status_code == 403, path
+        assert client.get(path, headers={"X-Voice-Prc-Https": ""}).status_code == 403, path
 
 
 def test_https_header_is_trusted_only_from_the_socket_or_a_proxy(tmp_path):
     state = make_state(tmp_path, socket=False)
     app = create_app(state, run_jobs=False, admin=AdminViews(state))
-    headers = {"X-Cisco-Prc-Https": "1"}
+    headers = {"X-Voice-Prc-Https": "1"}
     outsider = TestClient(app, base_url=SITE, client=("192.0.2.9", 5000), follow_redirects=False)
     assert outsider.get("/ui/about", headers=headers).status_code == 403
     proxy = TestClient(app, base_url=SITE, client=("127.0.0.1", 5000), follow_redirects=False)
@@ -93,7 +93,7 @@ def test_the_login_is_the_hosts(web):
     assert home.status_code == 200 and "bjones" in read(home).root.text
     assert "frame-ancestors 'none'" in home.headers["content-security-policy"]
     assert home.headers["cache-control"] == "no-store"
-    # No page asks for a password of CUCM, and nothing of the login is Cisco PRC's.
+    # No page asks for a password of CUCM, and nothing of the login is PRC's.
     assert 'type="password"' not in home.text and client.post("/ui/login", headers=ORIGIN).status_code == 405
     # Logged out in another application of the host: here too, at the next click.
     fake.logins.clear()
@@ -107,7 +107,7 @@ def test_an_administrator_no_more_loses_access_at_the_next_click(web):
     assert client.get("/ui/phones").headers["location"] == f"{LOGIN}&ended=1"
 
 
-def test_while_cisco_apps_does_not_answer_the_pages_say_so(web):
+def test_while_voice_apps_does_not_answer_the_pages_say_so(web):
     client, _, fake, _ = web
     login(client)
     fake.down = True
@@ -117,10 +117,10 @@ def test_while_cisco_apps_does_not_answer_the_pages_say_so(web):
     assert page.status_code == 503 and "This page is not available now." in page.root.text
     assert "The common login of this server does not answer" in page.root.text and page.menus == {}
     assert client.get("/health").json()["ready"] is False
-    assert client.get("/health").json()["login (cisco-apps)"] == "does not answer"
+    assert client.get("/health").json()["login (voice-apps)"] == "does not answer"
     fake.down = False
     assert client.get("/ui/phones").status_code == 200
-    assert client.get("/health").json()["login (cisco-apps)"] == "answers"
+    assert client.get("/health").json()["login (voice-apps)"] == "answers"
 
 
 def test_forms_need_csrf_and_same_origin(web):
@@ -153,17 +153,17 @@ def test_logout_ends_the_session_everywhere(web):
     assert client.get("/ui/phones").headers["location"].startswith(LOGIN)
 
 
-def test_the_files_of_the_pages_are_at_cisco_prcs_address(web):
+def test_the_files_of_the_pages_are_at_voice_prcs_address(web):
     client, *_ = web
     page = read(login(client)).root
-    # The kit's style sheet, then Cisco PRC's own: the screen and the keys of a phone.
+    # The kit's style sheet, then PRC's own: the screen and the keys of a phone.
     sheets = [link.attrs["href"] for link in page.all("link", rel="stylesheet")]
     assert [re.sub(r"\?v=[0-9a-f]{12}$", "", sheet) for sheet in sheets] == [
-        f"{BASE}/static/ciscoapps.css", f"{BASE}/static/cisco-prc.css"]  # with their version: a new one is not hidden
+        f"{BASE}/static/voiceapps.css", f"{BASE}/static/voice-prc.css"]  # with their version: a new one is not hidden
     for sheet in sheets:
         response = client.get(sheet.removeprefix(SITE))
         assert response.status_code == 200 and response.headers["content-type"].startswith("text/css")
-    # CUCM's favicon, at Cisco PRC's address like its other images: Apache serves them (deploy/apache), Cisco PRC has none.
+    # CUCM's favicon, at PRC's address like its other images: Apache serves them (deploy/apache), PRC has none.
     assert page.first("link", rel="icon").attrs["href"] == f"{BASE}/static/cucm/favicon.ico"
     assert client.get("/ui/static/cucm/Save24.gif").status_code == 404
 
@@ -209,7 +209,7 @@ def test_a_person_gets_a_page_for_a_refusal(web, monkeypatch):
     assert page.status_code == 403 and "Please retry the operation." in page.root.text  # CUCM's words
     page = read(client.post("/ui/logout", data={"csrf": "nope"}, headers={**ORIGIN, **PERSON}))
     assert page.status_code == 403 and "Form refused (expired page)." in page.root.text
-    # A mistake of Cisco PRC: the service's log says which one, the page does not.
+    # A mistake of PRC: the service's log says which one, the page does not.
     monkeypatch.setattr(state, "phones_age", lambda: 1 / 0)
     with pytest.raises(ZeroDivisionError):
         client.get("/ui/phones")
@@ -225,15 +225,15 @@ def test_a_person_gets_a_page_for_a_refusal(web, monkeypatch):
 
 
 def test_the_navigation_menu_is_the_one_of_every_application(web):
-    """The applications of the host, Cisco Apps Administration, then CUCM's; "Go" asks cisco-apps."""
+    """The applications of the host, Voice Apps Administration, then CUCM's; "Go" asks voice-apps."""
     client, *_ = web
     home = login(client)
     page = show(client, "/phones").root
-    assert "Cisco Phone Remote Control For Cisco Unified Communications Solutions" in page.text
+    assert "Phone Remote Control For Cisco Unified Communications Solutions" in page.text
     jump = page.first("select", id="appNav")
     assert [(o.attrs["value"], o.text) for o in jump.all("option")] == [(a["key"], a["name"]) for a in APPS]
-    assert [o.attrs["value"] for o in jump.all("option", selected=True)] == ["cisco-prc"]
-    assert f"{SITE}/cisco-apps/go" in [form.attrs["action"] for form in page.all("form", method="get")]
+    assert [o.attrs["value"] for o in jump.all("option", selected=True)] == ["voice-prc"]
+    assert f"{SITE}/voice-apps/go" in [form.attrs["action"] for form in page.all("form", method="get")]
     # Browsers check the menu's form redirect against form-action: CUCM's origin, and only it, is allowed.
     assert f"form-action 'self' https://{PUBLISHER}:8443;" in home.headers["content-security-policy"]
 
@@ -270,11 +270,11 @@ def test_pages_have_no_inline_style_nor_script(web):
         scripts = page.all("script")
         assert all("src" in script.attrs and not script.text for script in scripts), path
         named = [script.attrs["src"].split("?")[0] for script in scripts]
-        expected = [] if path.startswith("/help") else [f"{BASE}/static/ciscoapps.js", f"{BASE}/static/idle.js"]
+        expected = [] if path.startswith("/help") else [f"{BASE}/static/idle.js", f"{BASE}/static/voiceapps.js"]
         assert sorted(named) == expected, path
         policy = next(part.split() for part in response.headers["content-security-policy"].split(";")
                       if part.split()[:1] == ["script-src"])
-        assert set(policy[1:]) == {f"{BASE}/static/{name}.js" for name in ("ciscoapps", "idle", "remote")}, path
+        assert set(policy[1:]) == {f"{BASE}/static/{name}.js" for name in ("voiceapps", "idle", "remote")}, path
 
 
 def test_the_inactivity_box_is_on_every_page(web):
@@ -289,7 +289,7 @@ def test_the_inactivity_box_is_on_every_page(web):
     assert kept.json()["idle_left"] == 1800 and session.uses == uses + 1
 
 
-def test_times_are_shown_with_the_time_zone_of_cisco_apps(web):
+def test_times_are_shown_with_the_time_zone_of_voice_apps(web):
     client, state, _, admin = web
     login(client)
     state.store.set_settings({}, by="asmith", secrets={"remote_password": "Remote-Secret-42!"})
@@ -302,13 +302,15 @@ def test_times_are_shown_with_the_time_zone_of_cisco_apps(web):
         assert admin._time("2026-11-19T16:30:05+00:00") == f"{shown.split()[1]}:05 {shown.split()[2]}"  # a screen's
 
 
-def test_the_pages_carry_cisco_prcs_names_only(web):
-    """The names of Cisco PRC: outside "Navigation", no page names another application, its paths or its marker."""
+def test_the_pages_carry_voice_prcs_names_only(web):
+    """The names of PRC: outside "Navigation", no page names another application, its paths or its marker."""
     client, *_ = web
     login(client)
     for path in ("/ui/about", "/ui/phones", "/ui/settings/remote", "/ui/help/"):
         text = re.sub(r'<select id="appNav".*?</select>', "", client.get(path).text, flags=re.S)
-        for old in ("Cisco PDM", "Phone Directories", "cisco-pdm", "/pdm", "Pdm-Https", "Cisco UMB", "cisco-umb",
-                    "/umb", "Umb-Https", "Unity Connection", "Stalwart", "voicemail", "Cisco CLM",
-                    "cisco-clm", "/clm", "Certificate Lifecycle", "Cisco STM", "/stm"):
-            assert old not in text, (path, old)
+        for other in ("Phone Directories", "voice-pdm", "/pdm", "Pdm-Https", "Unified Messaging", "voice-umb", "/umb",
+                      "Umb-Https", "Unity Connection", "Stalwart", "voicemail", "Certificate Lifecycle", "voice-clm",
+                      "/clm", "SIP Trunk", "voice-stm", "/stm"):
+            assert other not in text, (path, other)
+        # The short names as words only: three letters may be in a token by chance.
+        assert re.findall(r"\b(?:PDM|UMB|CLM|STM)\b", text) == [], path

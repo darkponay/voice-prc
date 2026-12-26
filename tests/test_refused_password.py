@@ -7,10 +7,10 @@ import time
 import httpx
 import pytest
 
-from ciscoprc.cucm import soap
-from ciscoprc.cucm.axl import AxlClient
-from ciscoprc.cucm.clients import CucmClients
-from ciscoprc.secrets import SecretRefused
+from voiceprc.cucm import soap
+from voiceprc.cucm.axl import AxlClient
+from voiceprc.cucm.clients import CucmClients
+from voiceprc.secrets import SecretRefused
 from tests.fakecucm import make_state
 
 
@@ -121,7 +121,7 @@ def test_a_job_pauses_on_a_refused_password_and_health_says_so(tmp_path):
     asyncio.run(go())
     assert calls == ["/axl/"]
     info = state.jobs["phones"]
-    assert info["paused"] is True and "CUCM refuses the account cisco-apps-api or its password" in info["text"]
+    assert info["paused"] is True and "CUCM refuses the account voice-apps-api or its password" in info["text"]
     health = state.health()
     assert health["ready"] is False
     assert health["paused (CUCM refused the password, retried every 35 minutes)"] == ["phones"]

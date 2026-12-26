@@ -1,4 +1,4 @@
-"""The command line: cisco-prc settings (every setting and where it comes from, never a password), cisco-prc check (the
+"""The command line: voice-prc settings (every setting and where it comes from, never a password), voice-prc check (the
 common login, CUCM and the database), phones, screenshot, and the service's start."""
 
 from __future__ import annotations
@@ -14,29 +14,29 @@ from pathlib import Path
 import httpx
 import pytest
 import uvicorn
-from ciscoapps_client.testing import PUBLISHER, FakeCiscoApps
+from voiceapps_client.testing import PUBLISHER, FakeVoiceApps
 
-from ciscoprc import cli, config
-from ciscoprc.config import BOOTSTRAP, PAGE_SETTINGS
-from ciscoprc.cucm import soap
-from ciscoprc.cucm.risport import Registration, Selection
-from ciscoprc.phone.client import PhoneRefused
-from ciscoprc.store import Store
-from ciscoprc.web.settings import DEFAULTS, TITLE
+from voiceprc import cli, config
+from voiceprc.config import BOOTSTRAP, PAGE_SETTINGS
+from voiceprc.cucm import soap
+from voiceprc.cucm.risport import Registration, Selection
+from voiceprc.phone.client import PhoneRefused
+from voiceprc.store import Store
+from voiceprc.web.settings import DEFAULTS, TITLE
 from tests.fakecucm import Axl, FakeClients, FakeCucm
 from tests.test_phones import row
 from tests.test_remote import FakePhones
 
 URL = "https://svc.example.test/prc"
-API_PASSWORD, REMOTE_USER, REMOTE_SECRET = "Axl-Pa55word!", "cisco-prc-remote", "Remote-Secret-42!"
-SOCKET = "/run/cisco-apps.d/cisco-prc/apps.sock"
+API_PASSWORD, REMOTE_USER, REMOTE_SECRET = "Axl-Pa55word!", "voice-prc-remote", "Remote-Secret-42!"
+SOCKET = "/run/voice-apps.d/voice-prc/apps.sock"
 PHONE, IP = "SEP00AA00000001", "192.0.2.50"
 
 
 def config_file(tmp_path, extra=""):
     path = tmp_path / "config.toml"
     path.write_text(f"""[database]
-path = "{(tmp_path / 'cisco-prc.db').as_posix()}"
+path = "{(tmp_path / 'voice-prc.db').as_posix()}"
 [web]
 listen_socket = ""
 admin_base_url = "{URL}"
@@ -46,7 +46,7 @@ admin_base_url = "{URL}"
 
 @contextlib.contextmanager
 def db(tmp_path):
-    store = Store(tmp_path / "cisco-prc.db")
+    store = Store(tmp_path / "voice-prc.db")
     try:
         yield store
     finally:
@@ -71,18 +71,18 @@ def test_the_commands_are_the_ones_the_help_lists():
     for name, func, more in (("settings", cli.cmd_settings, []), ("check", cli.cmd_check, []),
                              ("phones", cli.cmd_phones, []), ("serve", None, []),
                              ("screenshot", cli.cmd_screenshot, [PHONE, "x.png"])):
-        assert f"cisco-prc {name}" in cli.__doc__ and parser.parse_args([name, *more]).func is func
-    for gone in ("setup-code", "admins"):  # the login, the setup and the administrators are cisco-apps'
+        assert f"voice-prc {name}" in cli.__doc__ and parser.parse_args([name, *more]).func is func
+    for gone in ("setup-code", "admins"):  # the login, the setup and the administrators are voice-apps'
         assert gone not in cli.__doc__
         with pytest.raises(SystemExit):
             parser.parse_args([gone])
 
 
-# ----- cisco-prc settings ------------------------------------------------------------------
+# ----- voice-prc settings ------------------------------------------------------------------
 
 
 def setting_lines(out):
-    """cisco-prc settings: {key: its line}."""
+    """voice-prc settings: {key: its line}."""
     found = {}
     for line in out.splitlines():
         match = re.match(r"  ([a-z_]+\.[a-z_]+) ", line)
@@ -107,8 +107,8 @@ def test_settings_lists_every_setting_with_its_value_and_origin(tmp_path, capsys
     assert out.index("  database.path") < out.index("\nSystem > Remote Control Settings\n") < out.index("  phones.")
     assert re.search(r"\n  Remote control account password\s+not set\n", out)
     assert "WARNING: config.toml still sets phones.live_view_seconds: ignored, it is set on the config page only" in out
-    assert "Origins: database = set on the config page; default = Cisco PRC's own" in out
-    assert out.rstrip().endswith("the time zone: cisco-apps (Navigation > Cisco Apps Administration).")
+    assert "Origins: database = set on the config page; default = PRC's own" in out
+    assert out.rstrip().endswith("the time zone: voice-apps (Navigation > Voice Apps Administration).")
     with db(tmp_path) as store:
         store.set_settings({"phones.live_view_seconds": 6})  # no one named
     assert re.search(r"\b6\s+database \(set on the config page [^ ]+\)$",
@@ -135,22 +135,22 @@ def test_settings_values_never_reach_the_terminal_as_control_characters(tmp_path
 
 
 def test_the_settings_name_the_page_that_sets_them():
-    """cisco-prc settings and the error texts name the page that sets each setting (web/settings.py)."""
+    """voice-prc settings and the error texts name the page that sets each setting (web/settings.py)."""
     assert set(DEFAULTS) == set(PAGE_SETTINGS)
     assert {cli.setting_menu(key) for key in DEFAULTS} == {f"System > {TITLE}"} == set(cli.SETTING_MENUS)
 
 
-# ----- cisco-prc check, phones, screenshot -----------------------------------------------------
+# ----- voice-prc check, phones, screenshot -----------------------------------------------------
 
 
 class Commands:
-    """The commands' context, with stand-ins for cisco-apps, CUCM and the phones; run() is one command."""
+    """The commands' context, with stand-ins for voice-apps, CUCM and the phones; run() is one command."""
 
     def __init__(self, tmp_path, monkeypatch, capsys):
         self.path, self.capsys = config_file(tmp_path), capsys
-        self.store = Store(tmp_path / "cisco-prc.db")
+        self.store = Store(tmp_path / "voice-prc.db")
         self.store.set_settings({"phones.control_user": REMOTE_USER}, secrets={"remote_password": REMOTE_SECRET})
-        self.fake = FakeCiscoApps("cisco-prc", password=True, timezone="Europe/Paris")
+        self.fake = FakeVoiceApps("voice-prc", password=True, timezone="Europe/Paris")
         self.cucm = FakeCucm(Axl(
             rows=[row(PHONE, 1, "1001", desc="Reception"), row("SEP00AA00000002", 1, "1002", desc="Lab")],
             apps=[{"pk": "1", "userid": REMOTE_USER}], app_devices=[{"devicename": PHONE}]))
@@ -163,7 +163,7 @@ class Commands:
             return made
 
         monkeypatch.setattr(cli, "CucmClients", clients)
-        monkeypatch.setattr(cli, "CiscoApps", lambda key: self.fake.client())
+        monkeypatch.setattr(cli, "VoiceApps", lambda key: self.fake.client())
 
         def phones(user, password):
             assert (user, password) == (REMOTE_USER, REMOTE_SECRET)
@@ -192,12 +192,12 @@ def commands(tmp_path, monkeypatch, capsys):
     made.store.close()
 
 
-def test_check_tests_the_login_then_cucm_as_cisco_prc_reads_it(commands):
+def test_check_tests_the_login_then_cucm_as_voice_prc_reads_it(commands):
     commands.registered(PHONE, problems=["cucm-sub2 did not answer"])
     status, out, _ = commands.run("check")
     assert status == 0
-    assert f"Login          cisco-apps answers on {SOCKET}: CUCM publisher {PUBLISHER}, time zone Europe/Paris\n" in out
-    assert f"AXL            https://{PUBLISHER}:8443/axl/  OK as cisco-apps-api, CUCM 15.0.1.12900(234)\n" in out
+    assert f"Login          voice-apps answers on {SOCKET}: CUCM publisher {PUBLISHER}, time zone Europe/Paris\n" in out
+    assert f"AXL            https://{PUBLISHER}:8443/axl/  OK as voice-apps-api, CUCM 15.0.1.12900(234)\n" in out
     assert (f"Phones         2 desk phone(s) in CUCM, 1 controlled by the remote control account {REMOTE_USER} (System > "
             "Remote Control Settings)\n") in out
     assert f"RisPort70      {PUBLISHER}  OK: 1 of the 2 desk phones registered\n" in out
@@ -207,16 +207,16 @@ def test_check_tests_the_login_then_cucm_as_cisco_prc_reads_it(commands):
 def test_check_login_sends_nothing_to_cucm(commands):
     """The installer's, several times in a row: a password that CUCM refuses must not be sent each time."""
     status, out, _ = commands.run("check", "--login")
-    assert status == 0 and "Login          cisco-apps answers" in out and "Database " in out
+    assert status == 0 and "Login          voice-apps answers" in out and "Database " in out
     assert "AXL" not in out and commands.cucm.axl.queries == []
     commands.fake.down = True
     status, out, _ = commands.run("check", "--login")
-    assert status == 1 and f"does not answer on {SOCKET}: nobody can log in (systemctl status cisco-apps)" in out
+    assert status == 1 and f"does not answer on {SOCKET}: nobody can log in (systemctl status voice-apps)" in out
 
 
-def test_check_says_which_role_the_account_of_cisco_apps_lacks(commands):
+def test_check_says_which_role_the_account_of_voice_apps_lacks(commands):
     for exc, said in (
-        (soap.CucmAuthError("HTTP 401"), "CUCM refuses the account cisco-apps-api or its password (HTTP 401)"),
+        (soap.CucmAuthError("HTTP 401"), "CUCM refuses the account voice-apps-api or its password (HTTP 401)"),
         (soap.CucmForbidden("HTTP 403"), "give the account the roles “Standard AXL API Users”"),
         (httpx.ConnectError("connection refused"), f"{PUBLISHER}"),
     ):
@@ -226,36 +226,36 @@ def test_check_says_which_role_the_account_of_cisco_apps_lacks(commands):
     commands.cucm.axl.fail = None
     commands.cucm.ris.answers = [soap.CucmForbidden("HTTP 403")]
     status, out, _ = commands.run("check")
-    assert status == 1 and "OK as cisco-apps-api" in out and "“Standard SERVICEABILITY Read Only”" in out
+    assert status == 1 and "OK as voice-apps-api" in out and "“Standard SERVICEABILITY Read Only”" in out
 
 
-def test_check_when_cucm_is_not_set_up_in_cisco_apps(commands):
+def test_check_when_cucm_is_not_set_up_in_voice_apps(commands):
     commands.fake.set_cucm(publisher="")
     status, out, _ = commands.run("check")
     assert status == 1 and "CUCM publisher not set up yet" in out
-    assert "CUCM           CUCM is not set up yet: set it up on Cisco Apps Administration" in out
+    assert "CUCM           CUCM is not set up yet: set it up on Voice Apps Administration" in out
     assert commands.cucm.axl.queries == []
     commands.fake.set_cucm(publisher=PUBLISHER, password="")
-    assert "cucm_password is not true for Cisco PRC on the server" in commands.run("check")[1]
+    assert "cucm_password is not true for PRC on the server" in commands.run("check")[1]
 
 
-def test_check_while_cisco_apps_does_not_answer_uses_the_settings_it_last_gave(commands):
+def test_check_while_voice_apps_does_not_answer_uses_the_settings_it_last_gave(commands):
     commands.fake.down = True
     status, out, _ = commands.run("check")
-    assert status == 1 and "does not answer" in out and "CUCM           Cisco PRC does not know CUCM's settings yet" in out
+    assert status == 1 and "does not answer" in out and "CUCM           PRC does not know CUCM's settings yet" in out
     commands.fake.down = False
     commands.store.keep_shared_settings(asyncio.run(commands.fake.client().settings()).dump())
     commands.fake.down = True
     status, out, _ = commands.run("check")
     assert status == 1  # nobody can log in
-    assert "with the settings that cisco-apps gave last:" in out and "OK as cisco-apps-api" in out
+    assert "with the settings that voice-apps gave last:" in out and "OK as voice-apps-api" in out
 
 
 def test_check_says_why_nothing_can_be_controlled(commands):
     commands.fake.set_cucm(api_user=REMOTE_USER.upper())
     status, out, _ = commands.run("check")
-    assert status == 0 and "WARNING: The remote control account, cisco-prc-remote, is also the CUCM account" in out
-    commands.fake.set_cucm(api_user="cisco-apps-api")
+    assert status == 0 and "WARNING: The remote control account, voice-prc-remote, is also the CUCM account" in out
+    commands.fake.set_cucm(api_user="voice-apps-api")
     commands.store.set_settings({"phones.control_user": None})
     assert "controlled by the remote control account (none)" in commands.run("check")[1]
 
@@ -269,7 +269,7 @@ def test_phones_lists_them_with_their_registration(commands):
     assert "1 of 2 desk phone(s)" in commands.run("phones", "lab")[1]
     commands.cucm.axl.fail = soap.CucmAuthError("HTTP 401")
     status, out, err = commands.run("phones")
-    assert status == 2 and "error: CUCM refuses the account cisco-apps-api" in err
+    assert status == 2 and "error: CUCM refuses the account voice-apps-api" in err
     commands.fake.set_cucm(publisher="")
     status, out, err = commands.run("phones")
     assert status == 2 and "error: CUCM is not set up yet" in err
@@ -289,25 +289,25 @@ def test_screenshot_sends_nothing_after_a_refusal(commands, tmp_path):
     commands.phone_answer = PhoneRefused("HTTP 401")
     commands.registered(PHONE)
     status, _, err = commands.run("screenshot", PHONE, str(tmp_path / "x.png"))
-    assert status == 1 and "refused the remote control account cisco-prc-remote" in err
+    assert status == 1 and "refused the remote control account voice-prc-remote" in err
     assert [(u, n) for u, n, _ in commands.store.refusals(0)] == [(REMOTE_USER, 1)]  # counted with the service's
     commands.registered(PHONE)
     status, _, err = commands.run("screenshot", PHONE, str(tmp_path / "x.png"))
     assert status == 1 and "nothing is sent with it for" in err and len(commands.sent) == 1
 
 
-def test_screenshot_never_uses_the_account_of_cisco_apps(commands, tmp_path):
+def test_screenshot_never_uses_the_account_of_voice_apps(commands, tmp_path):
     commands.fake.set_cucm(api_user=REMOTE_USER)
     commands.registered(PHONE)
     status, _, err = commands.run("screenshot", PHONE, str(tmp_path / "x.png"))
     assert status == 1 and "is also the CUCM account of this server's applications" in err and commands.sent == []
 
 
-# ----- cisco-prc serve -----------------------------------------------------
+# ----- voice-prc serve -----------------------------------------------------
 
 
 def serve(monkeypatch, caplog, path, before=lambda: None):
-    """cisco-prc serve, without a server: the State and the AdminViews it made."""
+    """voice-prc serve, without a server: the State and the AdminViews it made."""
     built = {}
 
     class Server:
@@ -334,20 +334,20 @@ def serve(monkeypatch, caplog, path, before=lambda: None):
 def test_serve_builds_the_pages_and_says_what_the_file_still_sets(tmp_path, monkeypatch, caplog):
     path = config_file(tmp_path, extra='[cucm]\npublisher = "old-pub.example.test"\n')  # an earlier version's
     state, admin = serve(monkeypatch, caplog, path)
-    assert state.apps.key == "cisco-prc" and admin.base == URL
+    assert state.apps.key == "voice-prc" and admin.base == URL
     assert "config.toml still has a [cucm] section: ignored" in caplog.text
-    # The first start: cisco-apps has not been asked yet.
-    assert state.cucm is None and "Cisco PRC does not know CUCM's settings yet" in caplog.text
+    # The first start: voice-apps has not been asked yet.
+    assert state.cucm is None and "PRC does not know CUCM's settings yet" in caplog.text
     assert "remote control is off: Remote control is not set up" in caplog.text
 
 
-def test_serve_starts_with_the_settings_that_cisco_apps_gave_last(tmp_path, monkeypatch, caplog):
+def test_serve_starts_with_the_settings_that_voice_apps_gave_last(tmp_path, monkeypatch, caplog):
     with db(tmp_path) as store:
-        fake = FakeCiscoApps("cisco-prc", password=True)
+        fake = FakeVoiceApps("voice-prc", password=True)
         store.keep_shared_settings(asyncio.run(fake.client().settings()).dump())
         store.set_settings({"phones.control_user": REMOTE_USER}, secrets={"remote_password": REMOTE_SECRET})
     state, _ = serve(monkeypatch, caplog, config_file(tmp_path))
-    assert state.cucm.thing.publisher == PUBLISHER and state.cucm.thing.user == "cisco-apps-api"
+    assert state.cucm.thing.publisher == PUBLISHER and state.cucm.thing.user == "voice-apps-api"
     assert state.remote.user == REMOTE_USER and "does not know" not in caplog.text and "is off" not in caplog.text
     assert API_PASSWORD not in caplog.text and REMOTE_SECRET not in caplog.text
 
@@ -363,5 +363,5 @@ def test_refuse_root_only_for_a_database_of_another_user(tmp_path, monkeypatch):
     real_stat = Path.stat
     monkeypatch.setattr(Path, "stat", lambda self, *a, **k: Stat() if self == owned else real_stat(self, *a, **k))
     with pytest.raises(config.ConfigError, match="not as root"):
-        cli.refuse_root(owned / "cisco-prc.db")
-    cli.refuse_root(tmp_path / "missing" / "cisco-prc.db")  # not there yet: nothing to spoil
+        cli.refuse_root(owned / "voice-prc.db")
+    cli.refuse_root(tmp_path / "missing" / "voice-prc.db")  # not there yet: nothing to spoil

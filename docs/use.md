@@ -1,17 +1,17 @@
-# Use Cisco PRC
+# Use PRC
 
 The pages, what you do with them, then the commands of the server. The first settings are in [Set up](setup.md#first-setup).
 
 ## The pages
 
-Open `https://svc.example.net/prc/`, or choose "Cisco Phone Remote Control" in **Navigation**, then **Go**. The login is
-[the one of every application of the server](https://github.com/darkponay/cisco-apps/blob/main/docs/use.md#the-login).
+Open `https://svc.example.net/prc/`, or choose "Phone Remote Control" in **Navigation**, then **Go**. The login is
+[the one of every application of the server](https://github.com/darkponay/voice-apps/blob/main/docs/use.md#the-login).
 The pages look and work like CUCM's own administration pages, in English. Each page has its help: **Help > This Page**.
 
 | Menu | What it is for |
 |---|---|
 | **System > Remote Control Settings** | the remote control account, its password, and how often the live view reads a screen |
-| **Device > Phone** | the list of the desk phones ("Find and List Phones"), then the screen and the keys of each one ("Phone Remote Control") |
+| **Device > Phone** | the list of the desk phones ("Find and List Phones"), then the screen and the keys of each one ("Remote Control") |
 | **Help > Contents**, **Help > This Page** | the online help, in a window of its own |
 | **Help > About** | the page that opens first: the version, when CUCM was last read, your previous login |
 
@@ -34,21 +34,20 @@ Two columns say whether you can use a phone:
 | Column | Value | Meaning |
 |---|---|---|
 | **Status** | Registered, PartiallyRegistered | the phone is in service |
-| | UnRegistered, Rejected | the phone is not in service: Cisco PRC cannot reach it |
-| | Unknown | CUCM does not know where the phone is (it was not connected since CUCM started), or Cisco PRC could not read it for 15 minutes |
+| | UnRegistered, Rejected | the phone is not in service: PRC cannot reach it |
+| | Unknown | CUCM does not know where the phone is (it was not connected since CUCM started), or PRC could not read it for 15 minutes |
 | **Remote Control** | Controlled | the remote control account controls the phone: you can see its screen and press its keys |
-| | Not controlled | [let Cisco PRC control it](#let-cisco-prc-control-another-phone) |
+| | Not controlled | [let PRC control it](#let-prc-control-another-phone) |
 
-Cisco PRC reads the phones every 5 minutes, and their registration every minute. The Status box says when the phones
-were last read in CUCM.
+PRC reads the phones every 5 minutes, and their registration every minute. The Status box says when the phones were last
+read in CUCM.
 
 ## See the screen of a phone
 
 1. Open **Device > Phone**, and click the name of the phone. Its page shows the screen as it is now, and the time
    under it.
 2. Click **Refresh** to take the screen again.
-3. Click **Start Live View** to see it change: Cisco PRC takes the screen every 3 seconds. Click **Stop Live View** to
-   end.
+3. Click **Start Live View** to see it change: PRC takes the screen every 3 seconds. Click **Stop Live View** to end.
 
 - An older phone takes a few seconds to send its screen.
 - The live view stops while the browser's tab is hidden, and goes on when you come back to it.
@@ -61,7 +60,7 @@ were last read in CUCM.
 2. In **Keys**, click a key. The line under the screen says "“Softkey 1” sent to SEP00AA00000001.", then the screen is
    taken again. Without JavaScript, the Status box says it.
 
-When Cisco PRC cannot reach the phone, its page has no keys, and the Status box says why.
+When PRC cannot reach the phone, its page has no keys, and the Status box says why.
 
 **A key does what a finger does.** A call answered, made or ended here is a real call, on this phone.
 
@@ -87,29 +86,29 @@ key.
 A number has 1 to 32 digits, `*` and `#` included, and may begin with `+`. Spaces, dots, dashes, slashes and brackets
 are dropped. Dial it as from the phone itself, with the prefix for outside calls if there is one.
 
-## Let Cisco PRC control another phone
+## Let PRC control another phone
 
 1. In Cisco Unified CM Administration, open **User Management > Application User**, then the remote control account.
 2. In **Device Information**, move the phone to **Controlled Devices**, then **Save**.
 3. Check that **Web Access** is **Enabled** on the phone ([The phones](setup.md#the-phones)).
-4. In Cisco PRC, open the page of the phone. Cisco PRC reads CUCM again when the phone is not controlled yet, at most
-   every 30 seconds.
+4. In PRC, open the page of the phone. PRC reads CUCM again when the phone is not controlled yet, at most every 30
+   seconds.
 
 A phone that was just added to CUCM is in the list after 5 minutes at most.
 
 ## Change the remote control account
 
-**When its password changes in CUCM**, change it in Cisco PRC right after:
+**When its password changes in CUCM**, change it in PRC right after:
 
 1. Open **System > Remote Control Settings**.
-2. Type the new password in **Remote Control Account Password**, and again in the field under it, then **Save**. Cisco
-   PRC tests it, and uses it at once.
+2. Type the new password in **Remote Control Account Password**, and again in the field under it, then **Save**. PRC
+   tests it, and uses it at once.
 
 Do not use the phones' pages between the two: a phone would refuse the old password, and
 [CUCM counts the refusals](reference.md#refused-passwords).
 
-**To take another account**, type its user ID and its password (twice), then **Save**. Cisco PRC never sends a saved
-password for another account.
+**To take another account**, type its user ID and its password (twice), then **Save**. PRC never sends a saved password
+for another account.
 
 **To turn remote control off**, empty **Remote Control Account**, then **Save**. The phones are still listed.
 
@@ -120,21 +119,21 @@ password for another account.
 
 A phone's page that is already open keeps the old value until you load it again.
 
-The column **Suggested Value** shows Cisco PRC's own value. To go back to it, click **Set to Default**, then **Save**.
+The column **Suggested Value** shows PRC's own value. To go back to it, click **Set to Default**, then **Save**.
 
 ## See who pressed a key
 
 On the server, as root:
 
 ```bash
-journalctl -u cisco-prc | grep 'remote control:'
+journalctl -u voice-prc | grep 'remote control:'
 ```
 
 Without the date and the time at their beginning, the lines are:
 
 ```
-INFO ciscoprc.remote: remote control: bjones sent Key:Soft1 to SEP00AA00000001 (192.0.2.50): Key:Soft1 done
-INFO ciscoprc.remote: remote control: bjones sent Dial:1002 to SEP00AA00000001 (192.0.2.50): Dial:1002 done
+INFO voiceprc.remote: remote control: bjones sent Key:Soft1 to SEP00AA00000001 (192.0.2.50): Key:Soft1 done
+INFO voiceprc.remote: remote control: bjones sent Dial:1002 to SEP00AA00000001 (192.0.2.50): Dial:1002 done
 ```
 
 Each key and each number is there, with the administrator, the phone, and what the phone answered. Looking at a screen
@@ -142,23 +141,23 @@ is not logged.
 
 ## Commands
 
-Run them on the server as the user `cisco-prc`. As root, they refuse: a file of the database that belongs to root could
+Run them on the server as the user `voice-prc`. As root, they refuse: a file of the database that belongs to root could
 stop the service.
 
 ```bash
-sudo -u cisco-prc cisco-prc check
+sudo -u voice-prc voice-prc check
 ```
 
-An alias makes it shorter: `alias cisco-prc='sudo -u cisco-prc cisco-prc'`
+An alias makes it shorter: `alias voice-prc='sudo -u voice-prc voice-prc'`
 
 | Command | What it does |
 |---|---|
-| `cisco-prc check` | tests the login (Cisco Apps), CUCM as Cisco PRC reads it, and the database; ends with 1 when the login does not answer or CUCM does not work |
-| `cisco-prc check --login` | the same without CUCM: nothing is sent to it |
-| `cisco-prc phones [TEXT]` | lists the desk phones: model, registration, IP address, controlled or not, numbers. With TEXT: those whose name, description or number holds it |
-| `cisco-prc screenshot SEP... FILE.png` | saves the screen of a phone in a file; ends with 1 when the screen was not taken |
-| `cisco-prc settings` | lists every setting, its value and where it comes from. For the password: only when and by whom it was set |
-| `cisco-prc serve` | the service itself: systemd runs it |
+| `voice-prc check` | tests the login (Voice Apps), CUCM as PRC reads it, and the database; ends with 1 when the login does not answer or CUCM does not work |
+| `voice-prc check --login` | the same without CUCM: nothing is sent to it |
+| `voice-prc phones [TEXT]` | lists the desk phones: model, registration, IP address, controlled or not, numbers. With TEXT: those whose name, description or number holds it |
+| `voice-prc screenshot SEP... FILE.png` | saves the screen of a phone in a file; ends with 1 when the screen was not taken |
+| `voice-prc settings` | lists every setting, its value and where it comes from. For the password: only when and by whom it was set |
+| `voice-prc serve` | the service itself: systemd runs it |
 
 - `-c FILE`, before the command, names another configuration file, and `-v` shows more messages.
 - A command ends with 2 when the configuration file or the database cannot be used, and `phones` and `screenshot` when
@@ -169,6 +168,6 @@ An alias makes it shorter: `alias cisco-prc='sudo -u cisco-prc cisco-prc'`
 - `screenshot` sends nothing to the phone if the remote control account was refused less than 30 minutes ago.
 
 ```bash
-sudo -u cisco-prc cisco-prc phones 1001     # the phones whose name, description or number has "1001"
-sudo -u cisco-prc cisco-prc screenshot SEP00AA00000001 /tmp/screen.png
+sudo -u voice-prc voice-prc phones 1001     # the phones whose name, description or number has "1001"
+sudo -u voice-prc voice-prc screenshot SEP00AA00000001 /tmp/screen.png
 ```

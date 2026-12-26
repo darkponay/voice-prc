@@ -8,11 +8,11 @@ import logging
 
 import pytest
 
-from ciscoprc import remote as remote_module
-from ciscoprc.cucm.soap import AUTH_RETRY_SECONDS
-from ciscoprc.phone.client import ItemResult, PhoneFailed, PhoneRefused, PhoneUnreachable
-from ciscoprc.remote import FailureBook, Remote, RemoteError, not_done
-from ciscoprc.store import Store
+from voiceprc import remote as remote_module
+from voiceprc.cucm.soap import AUTH_RETRY_SECONDS
+from voiceprc.phone.client import ItemResult, PhoneFailed, PhoneRefused, PhoneUnreachable
+from voiceprc.remote import FailureBook, Remote, RemoteError, not_done
+from voiceprc.store import Store
 from tests.test_phone_image import bmp
 
 PHONE, IP = "SEP00AA00000001", "192.0.2.50"
@@ -30,7 +30,7 @@ class Clock:
 class FakePhones:
     """A PhoneClient: what was sent, and what each phone answers (an exception, or a value)."""
 
-    user = "cisco-prc-remote"
+    user = "voice-prc-remote"
 
     def __init__(self):
         self.sent: list[tuple] = []
@@ -100,7 +100,7 @@ def test_a_screenshot_becomes_a_png_shared_for_a_moment():
 
 def test_a_key_is_logged_with_who_pressed_it_and_the_next_screenshot_is_new(caplog):
     remote, phones, _ = make()
-    caplog.set_level(logging.INFO, logger="ciscoprc.remote")
+    caplog.set_level(logging.INFO, logger="voiceprc.remote")
 
     async def go():
         await remote.screenshot(PHONE, IP)
@@ -147,7 +147,7 @@ def test_errors_become_the_pages_text():
 def test_a_refused_account_pauses_every_phone_then_one_request_tries_again(caplog):
     remote, phones, clock = make()
     phones.answer = PhoneRefused("the phone refused the remote control account (HTTP 401)")
-    with pytest.raises(RemoteError, match="refused the remote control account cisco-prc-remote") as caught:
+    with pytest.raises(RemoteError, match="refused the remote control account voice-prc-remote") as caught:
         asyncio.run(remote.screenshot(PHONE, IP))
     assert caught.value.status == 503 and len(phones.sent) == 1
     assert any("nothing is sent to the phones for 35 minutes" in r.getMessage() for r in caplog.records)
@@ -402,7 +402,7 @@ def test_a_key_that_cannot_have_its_turn_in_time_is_not_sent():
 class Closing(FakePhones):
     """A client that says when it was closed, and refuses to be used after."""
 
-    def __init__(self, user="cisco-prc-remote"):
+    def __init__(self, user="voice-prc-remote"):
         super().__init__()
         self.user = user
         self.closed = False
@@ -520,7 +520,7 @@ def test_a_refusal_of_the_old_password_does_not_pause_the_new_one(caplog):
             await shot
         assert caught.value.status == 503 and old.closed
         assert remote.retry_in() is None and remote.refused is None
-        assert remote.book.count(old.user) == 1  # CUCM counted it: so does Cisco PRC
+        assert remote.book.count(old.user) == 1  # CUCM counted it: so does PRC
         await remote.screenshot(PHONE, IP)
         assert len(new.sent) == 1 and remote.book.count(old.user) == 0
 

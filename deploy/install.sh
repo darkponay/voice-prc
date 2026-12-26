@@ -1,58 +1,58 @@
 #!/usr/bin/env bash
-# Install or update Cisco PRC on Debian 13, on a host set up by cisco-apps. cisco-apps runs it, from Cisco
-# Apps Administration (Software Upgrades > Install/Upgrade) or its command cisco-apps-install (docs/setup.md,
+# Install or update PRC on Debian 13, on a host set up by voice-apps. voice-apps runs it, from
+# Voice Apps Administration (Software Upgrades > Install/Upgrade) or its command voice-apps-install (docs/setup.md,
 # "Install"). By hand, for development, as root, from a copy of the repository:
 #
 #   bash deploy/install.sh [--dry-run] [--host svc.example.net] [--repo URL]
 #
-# cisco-apps comes first, at level 8 or later (its docs/setup.md, "Install"): it installs every
-# Debian package Cisco PRC needs (Python, git, Apache...), Apache's modules, the host's two sites, CUCM's
+# voice-apps comes first, at level 8 or later (its docs/setup.md, "Install"): it installs every
+# Debian package PRC needs (Python, git, Apache...), Apache's modules, the host's two sites, CUCM's
 # images, and the host's login page, https://<host>/, which every application shares. This script checks it
-# (cisco-apps-update --require) and installs no package itself, then adds only Cisco PRC's own pieces: its
+# (voice-apps-update --require) and installs no package itself, then adds only PRC's own pieces: its
 # system user, its code and service, its bootstrap file, its two Apache snippets in the folders of
-# cisco-apps' sites, and its product file (Cisco PRC then uses the shared login, and "Navigation" lists it).
+# voice-apps' sites, and its product file (PRC then uses the shared login, and "Navigation" lists it).
 #
-# Nothing is asked about this host, and no secret file is needed: its name (cisco-apps-update --host;
-# another one: --host), the login, the administrators, CUCM's settings and the time zone are cisco-apps';
-# the remote control account is set on Cisco PRC's own page.
+# Nothing is asked about this host, and no secret file is needed: its name (voice-apps-update --host;
+# another one: --host), the login, the administrators, CUCM's settings and the time zone are voice-apps';
+# the remote control account is set on PRC's own page.
 #
-# It copies its own copy of the repository to /opt/cisco-prc/src; run alone, without one, it clones --repo
+# It copies its own copy of the repository to /opt/voice-prc/src; run alone, without one, it clones --repo
 # there, or updates that clone. Each time:
 #   - the host's name is checked before anything is changed: once installed, it is the one of
-#     /etc/cisco-prc/config.toml (web.admin_base_url; another --host is refused);
-#   - /etc/cisco-prc/config.toml is left as it is;
-#   - the systemd unit is replaced by Cisco PRC's (the one it replaces is kept as cisco-prc.service.old;
-#     local changes go in "systemctl edit cisco-prc");
-#   - an Apache snippet or the product file that differs from Cisco PRC's is shown, and replaced (kept as
+#     /etc/voice-prc/config.toml (web.admin_base_url; another --host is refused);
+#   - /etc/voice-prc/config.toml is left as it is;
+#   - the systemd unit is replaced by PRC's (the one it replaces is kept as voice-prc.service.old;
+#     local changes go in "systemctl edit voice-prc");
+#   - an Apache snippet or the product file that differs from PRC's is shown, and replaced (kept as
 #     .bak) unless you say no: the shared login needs them;
-#   - cisco-prc is restarted, apache2 only if Cisco PRC's snippets or www-data's groups changed;
-#   - "cisco-prc check --login" tells, at the end, whether the shared login answers.
+#   - voice-prc is restarted, apache2 only if PRC's snippets or www-data's groups changed;
+#   - "voice-prc check --login" tells, at the end, whether the shared login answers.
 #
 # --dry-run: says what each step would do, changes nothing (it may be run as any user).
 
 set -euo pipefail
 
-REPO_URL="https://github.com/darkponay/cisco-prc.git"
-PREFIX=/opt/cisco-prc
+REPO_URL="https://github.com/darkponay/voice-prc.git"
+PREFIX=/opt/voice-prc
 SRC=$PREFIX/src
 VENV=$PREFIX/venv
-STATE=/var/lib/cisco-prc
-ETC=/etc/cisco-prc
+STATE=/var/lib/voice-prc
+ETC=/etc/voice-prc
 CONFIG=$ETC/config.toml
-UNIT=/etc/systemd/system/cisco-prc.service
+UNIT=/etc/systemd/system/voice-prc.service
 APACHE=/etc/apache2
-# cisco-apps, the host's foundation, and the level of it Cisco PRC relies on (cisco-apps'
-# docs/developers/contract.md, "Levels"): level 8, the pages' kit (its library draws Cisco PRC's pages, with
-# the images of CUCM they use), the shared login (level 6), Cisco PRC's preset (which lets it have the CUCM
+# voice-apps, the host's foundation, and the level of it PRC relies on (voice-apps'
+# docs/developers/contract.md, "Levels"): level 8, the pages' kit (its library draws PRC's pages, with
+# the images of CUCM they use), the shared login (level 6), PRC's preset (which lets it have the CUCM
 # account's password) and the Debian packages git, ca-certificates, curl and sudo (level 3).
-CISCO_APPS=/usr/local/sbin/cisco-apps-update
-CISCO_APPS_LEVEL=8
-CISCO_APPS_CLIENT=/opt/cisco-apps/src/client   # the library, installed in Cisco PRC's own environment
-APPS=/etc/cisco-apps.d
-PRODUCT=$APPS/cisco-prc.toml             # Cisco PRC's product file: the shared login and its menu
-SITE=""                                  # cisco-apps' sites: $SITE (80) and $SITE-ssl (443), as
-                                         # cisco-apps-update --site names them; set by cisco_apps()
-APPS_HOST=""                             # the host's name, as cisco-apps has it (--host)
+VOICE_APPS=/usr/local/sbin/voice-apps-update
+VOICE_APPS_LEVEL=8
+VOICE_APPS_CLIENT=/opt/voice-apps/src/client   # the library, installed in PRC's own environment
+APPS=/etc/voice-apps.d
+PRODUCT=$APPS/voice-prc.toml             # PRC's product file: the shared login and its menu
+SITE=""                                  # voice-apps' sites: $SITE (80) and $SITE-ssl (443), as
+                                         # voice-apps-update --site names them; set by voice_apps()
+APPS_HOST=""                             # the host's name, as voice-apps has it (--host)
 EXAMPLE_HOST_RE='svc\.example\.net'      # the host name written in deploy/apache/*.conf
 EXAMPLE_SITE_RE='\bsvc\b'                # and its sites' name, there too (svc.d/, svc-ssl.d/...)
 
@@ -121,11 +121,11 @@ valid_host() {  # an ASCII host name with at least one dot (the name browsers us
     [[ $1 =~ ^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$ ]]
 }
 
-valid_site() {  # the name of cisco-apps' sites (the host's first label)
+valid_site() {  # the name of voice-apps' sites (the host's first label)
     [[ $1 =~ ^[a-z0-9][a-z0-9-]*$ ]]
 }
 
-# ----- 1. the system, cisco-apps and the host's name ----------------------------------
+# ----- 1. the system, voice-apps and the host's name ----------------------------------
 
 check_system() {
     say "Checking the system"
@@ -149,39 +149,39 @@ check_system() {
         fi
     fi
     if [ ! -d /run/systemd/system ]; then
-        [ "$DRY_RUN" = 1 ] || die "systemd is not running here: Cisco PRC runs as a systemd service"
+        [ "$DRY_RUN" = 1 ] || die "systemd is not running here: PRC runs as a systemd service"
         warn "systemd is not running here"
     fi
 }
 
-# cisco-apps: installed first, at the level Cisco PRC relies on; the Debian packages are its own (git
-# included: this script never runs apt-get). The name of its sites, where Cisco PRC's snippets go, is
+# voice-apps: installed first, at the level PRC relies on; the Debian packages are its own (git
+# included: this script never runs apt-get). The name of its sites, where PRC's snippets go, is
 # the one it gives (never worked out here), and so is its host's name.
-cisco_apps() {
-    say "cisco-apps, the host's foundation (the Debian packages, Apache and its sites, CUCM's images): level $CISCO_APPS_LEVEL or later"
-    local first="install or upgrade cisco-apps (level $CISCO_APPS_LEVEL) first"
-    if [ ! -x "$CISCO_APPS" ]; then
-        [ "$DRY_RUN" = 1 ] || die "$first: it is not installed here (cisco-apps' docs/setup.md, \"Install\")"
-        warn "$CISCO_APPS is not there: $first (cisco-apps' docs/setup.md, \"Install\")"
+voice_apps() {
+    say "voice-apps, the host's foundation (the Debian packages, Apache and its sites, CUCM's images): level $VOICE_APPS_LEVEL or later"
+    local first="install or upgrade voice-apps (level $VOICE_APPS_LEVEL) first"
+    if [ ! -x "$VOICE_APPS" ]; then
+        [ "$DRY_RUN" = 1 ] || die "$first: it is not installed here (voice-apps' docs/setup.md, \"Install\")"
+        warn "$VOICE_APPS is not there: $first (voice-apps' docs/setup.md, \"Install\")"
         note "without --dry-run: it stops here"
         return
     fi
     local version older
-    version=$("$CISCO_APPS" --version 2>/dev/null | head -n 1 || true)
-    if "$CISCO_APPS" --require "$CISCO_APPS_LEVEL" >/dev/null 2>&1; then
-        note "${version:-cisco-apps}: installed"
+    version=$("$VOICE_APPS" --version 2>/dev/null | head -n 1 || true)
+    if "$VOICE_APPS" --require "$VOICE_APPS_LEVEL" >/dev/null 2>&1; then
+        note "${version:-voice-apps}: installed"
     else
-        older="$first: Cisco PRC needs its level $CISCO_APPS_LEVEL or later, not ${version:-an older cisco-apps}"
-        older="$older (cisco-apps' docs/setup.md, \"Upgrade\")"
+        older="$first: PRC needs its level $VOICE_APPS_LEVEL or later, not ${version:-an older voice-apps}"
+        older="$older (voice-apps' docs/setup.md, \"Upgrade\")"
         [ "$DRY_RUN" = 1 ] || die "$older"
         warn "$older"
         note "without --dry-run: it stops here"
     fi
-    SITE=$("$CISCO_APPS" --site 2>/dev/null || true)
-    APPS_HOST=$(lower "$("$CISCO_APPS" --host 2>/dev/null || true)")
+    SITE=$("$VOICE_APPS" --site 2>/dev/null || true)
+    APPS_HOST=$(lower "$("$VOICE_APPS" --host 2>/dev/null || true)")
     if ! valid_site "$SITE"; then
-        [ "$DRY_RUN" = 1 ] || die "cisco-apps-update --site names no site ('$SITE'): check cisco-apps' install"
-        warn "cisco-apps-update --site names no site ('$SITE')"
+        [ "$DRY_RUN" = 1 ] || die "voice-apps-update --site names no site ('$SITE'): check voice-apps' install"
+        warn "voice-apps-update --site names no site ('$SITE')"
         SITE=""
         return
     fi
@@ -190,7 +190,7 @@ cisco_apps() {
 
 # The host's name, before anything is changed (the bootstrap file and Apache's snippets are written
 # for it), never asked: once installed, the one of the bootstrap file's web.admin_base_url (another
-# --host is refused); else --host, else cisco-apps' host. Always in lower case.
+# --host is refused); else --host, else voice-apps' host. Always in lower case.
 find_host() {
     say "The host's name"
     local found=""
@@ -206,24 +206,24 @@ find_host() {
     fi
     if [ -n "$found" ]; then
         if [ -n "$HOST" ] && [ "$HOST" != "$found" ]; then
-            die "Cisco PRC is installed for $found (web.admin_base_url in $CONFIG), not $HOST: to move it, edit web.admin_base_url there first"
+            die "PRC is installed for $found (web.admin_base_url in $CONFIG), not $HOST: to move it, edit web.admin_base_url there first"
         fi
         HOST=$found
         note "$HOST (web.admin_base_url in $CONFIG)"
     else
         HOST=${HOST:-$APPS_HOST}
         [ -n "$HOST" ] ||
-            die "no host name: cisco-apps-update --host gives none; give one with --host, e.g. --host svc.example.net"
+            die "no host name: voice-apps-update --host gives none; give one with --host, e.g. --host svc.example.net"
     fi
     valid_host "$HOST" || die "not a full host name: '$HOST' (give one with --host, e.g. --host svc.example.net)"
     if [ -z "$SITE" ]; then
         SITE=${HOST%%.*}
-        note "cisco-apps' sites taken as $SITE and $SITE-ssl (the host's first label) for this dry run"
+        note "voice-apps' sites taken as $SITE and $SITE-ssl (the host's first label) for this dry run"
     fi
     if [ -n "$APPS_HOST" ] && [ "$HOST" != "$APPS_HOST" ]; then
-        warn "cisco-apps' sites $SITE and $SITE-ssl are for $APPS_HOST, Cisco PRC's addresses for $HOST: a ServerAlias of theirs must name $HOST"
+        warn "voice-apps' sites $SITE and $SITE-ssl are for $APPS_HOST, PRC's addresses for $HOST: a ServerAlias of theirs must name $HOST"
     fi
-    note "Cisco PRC's address: https://$HOST/prc/ (the config page; http://$HOST/prc/ redirects there)"
+    note "PRC's address: https://$HOST/prc/ (the config page; http://$HOST/prc/ redirects there)"
 }
 
 # ----- 2. where the code comes from -------------------------------------------
@@ -234,18 +234,18 @@ FROM=clone      # copy: from the repository this script is in; clone: git clone/
 CODE=$SRC       # where the files below are read from (config.example.toml, deploy/...)
 
 find_code() {
-    if [ -f "$CHECKOUT/pyproject.toml" ] && grep -q '^name = "cisco-prc"' "$CHECKOUT/pyproject.toml"; then
+    if [ -f "$CHECKOUT/pyproject.toml" ] && grep -q '^name = "voice-prc"' "$CHECKOUT/pyproject.toml"; then
         FROM=copy
         CODE=$CHECKOUT
     fi
 }
 
 system_user() {
-    say "The cisco-prc system user"
-    if getent passwd cisco-prc >/dev/null 2>&1; then
-        note "cisco-prc exists"
+    say "The voice-prc system user"
+    if getent passwd voice-prc >/dev/null 2>&1; then
+        note "voice-prc exists"
     else
-        run useradd --system --user-group --home-dir "$STATE" --no-create-home --shell /usr/sbin/nologin cisco-prc
+        run useradd --system --user-group --home-dir "$STATE" --no-create-home --shell /usr/sbin/nologin voice-prc
     fi
 }
 
@@ -285,7 +285,7 @@ copy_code() {
         note "would copy $CHECKOUT to $SRC.new with tar"
     else
         # Never the local configuration or data a test checkout may hold (.gitignore): a
-        # config.toml, secrets/, a cisco-prc.db (its secret table holds passwords).
+        # config.toml, secrets/, a voice-prc.db (its secret table holds passwords).
         tar -C "$CHECKOUT" --exclude=.git --exclude=.venv --exclude=__pycache__ --exclude='*.egg-info' \
             --exclude=./build --exclude=./dist --exclude=./config.toml --exclude=./secrets \
             --exclude='*.db' --exclude='*.db-wal' --exclude='*.db-shm' --exclude='*.db.bak*' \
@@ -303,25 +303,25 @@ copy_code() {
 python_env() {
     say "The Python environment: $VENV"
     if ! python3 -c 'import sys; sys.exit(sys.version_info < (3, 11))' >/dev/null 2>&1; then
-        [ "$DRY_RUN" = 1 ] || die "Cisco PRC needs Python 3.11 or later (python3, which cisco-apps installs)"
-        warn "Cisco PRC needs Python 3.11 or later: python3 is missing here, or older"
+        [ "$DRY_RUN" = 1 ] || die "PRC needs Python 3.11 or later (python3, which voice-apps installs)"
+        warn "PRC needs Python 3.11 or later: python3 is missing here, or older"
     fi
     [ -x "$VENV/bin/python" ] || run python3 -m venv "$VENV"
     # pip builds in $SRC: run from there again (a git clone, updated), setuptools reuses its build/ and
     # never removes a file from it, so a module deleted upstream would stay in the wheel.
-    run rm -rf "$SRC/build" "$CISCO_APPS_CLIENT/build"
-    # cisco-apps' library first, from its folder: it is on no package index.
-    run "$VENV/bin/pip" install --quiet --disable-pip-version-check --upgrade "$CISCO_APPS_CLIENT"
+    run rm -rf "$SRC/build" "$VOICE_APPS_CLIENT/build"
+    # voice-apps' library first, from its folder: it is on no package index.
+    run "$VENV/bin/pip" install --quiet --disable-pip-version-check --upgrade "$VOICE_APPS_CLIENT"
     run "$VENV/bin/pip" install --quiet --disable-pip-version-check --upgrade "$SRC"
-    run ln -sfn "$VENV/bin/cisco-prc" /usr/local/bin/cisco-prc
-    note "the command line: sudo -u cisco-prc cisco-prc ... (as the cisco-prc user)"
+    run ln -sfn "$VENV/bin/voice-prc" /usr/local/bin/voice-prc
+    note "the command line: sudo -u voice-prc voice-prc ... (as the voice-prc user)"
 }
 
 # ----- 3. the database and the bootstrap file ---------------------------------
 
 state_dir() {
-    say "The database folder: $STATE (0700, cisco-prc)"
-    run install -d -m 700 -o cisco-prc -g cisco-prc "$STATE"
+    say "The database folder: $STATE (0700, voice-prc)"
+    run install -d -m 700 -o voice-prc -g voice-prc "$STATE"
 }
 
 bootstrap_file() {
@@ -344,29 +344,29 @@ bootstrap_file() {
     } > "$TMP/config.toml"
     note "the database, the socket, and the config page's address: https://$HOST/prc"
     note "(every other setting is set on the config page)"
-    run install -m 640 -o root -g cisco-prc "$TMP/config.toml" "$CONFIG"
+    run install -m 640 -o root -g voice-prc "$TMP/config.toml" "$CONFIG"
 }
 
 # ----- 4. the service -----------------------------------------------------------
 
 service() {
     say "The systemd unit: $UNIT"
-    local unit=$CODE/deploy/systemd/cisco-prc.service
+    local unit=$CODE/deploy/systemd/voice-prc.service
     if [ ! -f "$unit" ]; then
         note "would install $unit (not there yet: the code is cloned first)"
     elif [ -f "$UNIT" ] && cmp -s "$unit" "$UNIT"; then
         note "unchanged"
     else
         if [ -f "$UNIT" ]; then
-            note "replaced by Cisco PRC's version; the old one is kept as $UNIT.old"
-            note "(local changes belong in a drop-in: systemctl edit cisco-prc)"
+            note "replaced by PRC's version; the old one is kept as $UNIT.old"
+            note "(local changes belong in a drop-in: systemctl edit voice-prc)"
             run cp -p "$UNIT" "$UNIT.old"
         fi
         run install -m 644 "$unit" "$UNIT"
     fi
     run systemctl daemon-reload
-    run systemctl enable cisco-prc
-    run systemctl restart cisco-prc
+    run systemctl enable voice-prc
+    run systemctl restart voice-prc
     if [ "$DRY_RUN" = 1 ]; then
         return
     fi
@@ -378,18 +378,18 @@ service() {
         if [ -n "$sock" ]; then
             [ -S "$sock" ] && break
         else
-            systemctl is-active --quiet cisco-prc && break
+            systemctl is-active --quiet voice-prc && break
         fi
         sleep 0.5
     done
-    if { [ -n "$sock" ] && [ ! -S "$sock" ]; } || ! systemctl is-active --quiet cisco-prc; then
-        journalctl -u cisco-prc -n 30 --no-pager || true
-        die "Cisco PRC did not start (above: its last log lines; systemctl status cisco-prc)"
+    if { [ -n "$sock" ] && [ ! -S "$sock" ]; } || ! systemctl is-active --quiet voice-prc; then
+        journalctl -u voice-prc -n 30 --no-pager || true
+        die "PRC did not start (above: its last log lines; systemctl status voice-prc)"
     fi
     note "running, listening on ${sock:-the TCP address of $CONFIG}"
 }
 
-# ----- 5. Apache: Cisco PRC's snippets in cisco-apps' sites ------------------------
+# ----- 5. Apache: PRC's snippets in voice-apps' sites ------------------------
 
 # put NEW DEST: the file NEW at DEST (0644, root). A DEST that differs is shown, and replaced (kept as
 # DEST.bak) unless the admin says no: nobody could log in with an older one. Sets WROTE=1 when it writes DEST.
@@ -403,7 +403,7 @@ put() {
     elif cmp -s "$new" "$dest"; then
         note "$dest: unchanged"
     else
-        note "$dest differs from Cisco PRC's version:"
+        note "$dest differs from PRC's version:"
         diff -u "$dest" "$new" | sed 's/^/      /' | head -n 80 || true
         if ask "Replace $dest (kept as $dest.bak)?" y; then
             run cp -p "$dest" "$dest.bak"
@@ -411,7 +411,7 @@ put() {
             PLACED+=("bak $dest")
             WROTE=1
         else
-            warn "$dest: kept as it is; Cisco PRC's login may not work with it"
+            warn "$dest: kept as it is; PRC's login may not work with it"
         fi
     fi
 }
@@ -431,44 +431,44 @@ place() {
     put "$new" "$dest"
 }
 
-# Only Cisco PRC's own pieces: cisco-apps enabled the modules and the sites, and made their folders.
+# Only PRC's own pieces: voice-apps enabled the modules and the sites, and made their folders.
 apache() {
-    say "Apache: Cisco PRC's snippets in the folders of cisco-apps' sites $SITE (port 80) and $SITE-ssl (port 443)"
+    say "Apache: PRC's snippets in the folders of voice-apps' sites $SITE (port 80) and $SITE-ssl (port 443)"
     local folder
     for folder in "$APACHE/$SITE.d" "$APACHE/$SITE-ssl.d"; do
         if [ ! -d "$folder" ]; then
-            [ "$DRY_RUN" = 1 ] || die "$folder is not there: cisco-apps makes it (its deploy/install.sh)"
-            warn "$folder is not there (cisco-apps makes it): without --dry-run, it stops here"
+            [ "$DRY_RUN" = 1 ] || die "$folder is not there: voice-apps makes it (its deploy/install.sh)"
+            warn "$folder is not there (voice-apps makes it): without --dry-run, it stops here"
         fi
     done
-    if id -nG www-data 2>/dev/null | tr ' ' '\n' | grep -x cisco-prc >/dev/null; then
-        note "www-data is in the cisco-prc group (it opens Cisco PRC's socket)"
+    if id -nG www-data 2>/dev/null | tr ' ' '\n' | grep -x voice-prc >/dev/null; then
+        note "www-data is in the voice-prc group (it opens PRC's socket)"
     else
-        run usermod -aG cisco-prc www-data
+        run usermod -aG voice-prc www-data
         APACHE_CHANGED=1
     fi
     WROTE=0
     PLACED=()
-    place cisco-prc.conf "$APACHE/$SITE.d/cisco-prc.conf"
-    place cisco-prc-ssl.conf "$APACHE/$SITE-ssl.d/cisco-prc-ssl.conf"
+    place voice-prc.conf "$APACHE/$SITE.d/voice-prc.conf"
+    place voice-prc-ssl.conf "$APACHE/$SITE-ssl.d/voice-prc-ssl.conf"
     [ "$WROTE" = 0 ] || APACHE_CHANGED=1
     if [ "$APACHE_CHANGED" = 0 ]; then
         note "nothing changed: apache2 is not restarted"
         return
     fi
     if ! run apache2ctl configtest; then
-        # Cisco PRC shares this Apache: never leave it a configuration it refuses.
+        # PRC shares this Apache: never leave it a configuration it refuses.
         [ ${#PLACED[@]} -gt 0 ] ||
-            die "Apache refuses its configuration (above; not Cisco PRC's snippets: unchanged): apache2 was not restarted"
+            die "Apache refuses its configuration (above; not PRC's snippets: unchanged): apache2 was not restarted"
         take_back
         run apache2ctl configtest || true
-        die "Apache refused Cisco PRC's snippets (above): they were taken back, apache2 was not restarted"
+        die "Apache refused PRC's snippets (above): they were taken back, apache2 was not restarted"
     fi
     run systemctl restart apache2   # a restart, not a reload: www-data's new group
 }
 
 # take_back: Apache refused what put wrote. Each file it replaced comes back from its .bak; each
-# new one is removed (as Cisco UMB's installer does).
+# new one is removed (as UMB's installer does).
 take_back() {
     local entry dest
     for entry in "${PLACED[@]}"; do
@@ -483,51 +483,51 @@ take_back() {
     PLACED=()
 }
 
-# ----- 6. the shared login (cisco-apps) ------------------------------------------
+# ----- 6. the shared login (voice-apps) ------------------------------------------
 
-# Cisco PRC's product file (cisco-apps has Cisco PRC's preset: its name, its address, its right to the CUCM
-# account), then cisco-apps-update, which opens the login's private socket to Cisco PRC and fetches CUCM's missing
+# PRC's product file (voice-apps has PRC's preset: its name, its address, its right to the CUCM
+# account), then voice-apps-update, which opens the login's private socket to PRC and fetches CUCM's missing
 # images.
 shared_login() {
-    say "The shared login, https://$HOST/: Cisco PRC's product file $PRODUCT"
-    local file=$CODE/deploy/cisco-apps/cisco-prc.toml
+    say "The shared login, https://$HOST/: PRC's product file $PRODUCT"
+    local file=$CODE/deploy/voice-apps/voice-prc.toml
     if [ ! -f "$file" ]; then
         note "would write $PRODUCT (not there yet: the code is cloned first)"
     else
         put "$file" "$PRODUCT"
     fi
-    if ! run "$CISCO_APPS"; then
-        warn "cisco-apps-update failed (above): nobody may be able to log in to Cisco PRC yet; run $CISCO_APPS once fixed"
+    if ! run "$VOICE_APPS"; then
+        warn "voice-apps-update failed (above): nobody may be able to log in to PRC yet; run $VOICE_APPS once fixed"
     fi
 }
 
 # ----- 7. the login answers ----------------------------------------------------------
 
-# As Cisco PRC's own user: cisco-apps opens the private socket a few seconds after cisco-apps-update.
+# As PRC's own user: voice-apps opens the private socket a few seconds after voice-apps-update.
 # --login: nothing is sent to CUCM, which would lock an account whose password it refuses at each try.
 check_login() {
-    say "The shared login, seen from Cisco PRC"
-    local command=("$VENV/bin/cisco-prc" -c "$CONFIG" check --login) i answer=""
+    say "The shared login, seen from PRC"
+    local command=("$VENV/bin/voice-prc" -c "$CONFIG" check --login) i answer=""
     if [ "$DRY_RUN" = 1 ]; then
-        printf '    would run: runuser -u cisco-prc --'
+        printf '    would run: runuser -u voice-prc --'
         printf ' %q' "${command[@]}"
         printf '\n'
         return
     fi
     for i in $(seq 1 10); do
-        if answer=$(cd / && runuser -u cisco-prc -- "${command[@]}" 2>&1); then
+        if answer=$(cd / && runuser -u voice-prc -- "${command[@]}" 2>&1); then
             note "it answers"
             return
         fi
         sleep "$CHECK_PAUSE"
     done
     printf '%s\n' "$answer" | sed 's/^/    /'
-    warn "the shared login does not answer Cisco PRC (above): systemctl status cisco-apps"
+    warn "the shared login does not answer PRC (above): systemctl status voice-apps"
 }
 
 main() {
     check_system
-    cisco_apps
+    voice_apps
     find_code
     find_host
     system_user
@@ -542,9 +542,9 @@ main() {
     shared_login
     check_login
     say "Done"
-    note "Log in at https://$HOST/ and choose Cisco Phone Remote Control in Navigation. The first time, set the remote"
+    note "Log in at https://$HOST/ and choose Phone Remote Control in Navigation. The first time, set the remote"
     note "control account and its password on System > Remote Control Settings (\"CUCM setup\" in $SRC/docs/setup.md)."
-    note "Then: sudo -u cisco-prc cisco-prc check (does CUCM let Cisco PRC read the phones?)"
+    note "Then: sudo -u voice-prc voice-prc check (does CUCM let PRC read the phones?)"
 }
 
 main

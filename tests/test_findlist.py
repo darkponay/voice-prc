@@ -1,14 +1,14 @@
 """Device > Phone: the columns of the list, what sorts it and what is searched in it. How every list works (the conditions,
-the pages, "Rows per Page", the memory of the session) is tested with the library, in cisco-apps."""
+the pages, "Rows per Page", the memory of the session) is tested with the library, in voice-apps."""
 
 from __future__ import annotations
 
 import time
 
-from ciscoapps_client.reading import read
+from voiceapps_client.reading import read
 
-from ciscoprc.cucm.phones import APPLICATION, NO_ACCOUNT, Inventory, Line, Phone
-from ciscoprc.cucm.risport import Registration
+from voiceprc.cucm.phones import APPLICATION, NO_ACCOUNT, Inventory, Line, Phone
+from voiceprc.cucm.risport import Registration
 from tests.test_web import BASE, login, show, web  # noqa: F401 (the fixture)
 
 

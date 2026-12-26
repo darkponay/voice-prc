@@ -9,8 +9,8 @@ from urllib.parse import parse_qs
 import httpx
 import pytest
 
-from ciscoprc.cucm import authurl, phones
-from ciscoprc.cucm.phones import Inventory, Line, account_problem, load_inventory, phones_from_rows
+from voiceprc.cucm import authurl, phones
+from voiceprc.cucm.phones import Inventory, Line, account_problem, load_inventory, phones_from_rows
 from tests.fakecucm import Axl, FakeCucm, Ris, make_state
 
 
@@ -45,20 +45,20 @@ def test_the_phones_query_reads_desk_phones_only():
 
 
 @pytest.mark.parametrize("axl, kind, controlled", [
-    (Axl(apps=[{"pk": "1", "userid": "cisco-prc-remote"}],
+    (Axl(apps=[{"pk": "1", "userid": "voice-prc-remote"}],
          app_devices=[{"devicename": "SEP00AA00000001"}, {"devicename": "sep00aa00000009"}]),
      phones.APPLICATION, {"SEP00AA00000001", "SEP00AA00000009"}),
-    (Axl(ends=[{"pk": "1", "userid": "cisco-prc-remote", "status": "1"}], end_devices=[{"devicename": "SEP00AA00000001"}]),
+    (Axl(ends=[{"pk": "1", "userid": "voice-prc-remote", "status": "1"}], end_devices=[{"devicename": "SEP00AA00000001"}]),
      phones.END, {"SEP00AA00000001"}),
-    (Axl(ends=[{"pk": "1", "userid": "cisco-prc-remote", "status": "2"}], end_devices=[{"devicename": "SEP1"}]),
+    (Axl(ends=[{"pk": "1", "userid": "voice-prc-remote", "status": "2"}], end_devices=[{"devicename": "SEP1"}]),
      phones.INACTIVE, set()),
     (Axl(apps=[{"pk": "1"}], ends=[{"pk": "2", "status": "1"}]), phones.BOTH, set()),
     (Axl(), phones.MISSING, set()),
 ])
 def test_the_account_and_its_controlled_devices(axl, kind, controlled):
-    inventory = asyncio.run(load_inventory(axl, "Cisco-PRC-Remote"))
+    inventory = asyncio.run(load_inventory(axl, "Voice-PRC-Remote"))
     assert inventory.kind == kind and inventory.controlled == controlled
-    assert all("'cisco-prc-remote'" in q for q in axl.queries if "{names}" not in q and "LOWER(" in q)
+    assert all("'voice-prc-remote'" in q for q in axl.queries if "{names}" not in q and "LOWER(" in q)
 
 
 def test_no_account_reads_only_the_phones():
@@ -71,7 +71,7 @@ def test_no_account_reads_only_the_phones():
 def test_what_the_account_controls():
     axl = Axl(rows=[row("SEP00AA00000001", 1, "1001"), row("SEP00AA00000002", 1, "1002")],
               apps=[{"pk": "1"}], app_devices=[{"devicename": "SEP00AA00000001"}, {"devicename": "SEPGONE"}])
-    inventory = asyncio.run(load_inventory(axl, "cisco-prc-remote"))
+    inventory = asyncio.run(load_inventory(axl, "voice-prc-remote"))
     assert inventory.controls("sep00aa00000001") and not inventory.controls("SEP00AA00000002")
     assert inventory.controlled_phones == 1 and account_problem(inventory) is None
 
@@ -84,13 +84,13 @@ def test_what_the_account_controls():
     (phones.NOT_READ, frozenset(), "is reading in CUCM which phones the remote control account"),
 ])
 def test_why_no_phone_can_be_controlled(kind, controlled, text):
-    assert text in account_problem(Inventory(account="cisco-prc-remote", kind=kind, controlled=controlled))
+    assert text in account_problem(Inventory(account="voice-prc-remote", kind=kind, controlled=controlled))
 
 
 def test_the_accounts_groups_are_listed_for_the_warning():
     axl = Axl(groups=[{"groupname": "Standard CCM End Users"}, {"groupname": "a group"},
                       {"groupname": "Standard CCM End Users"}])
-    assert asyncio.run(phones.account_groups(axl, "cisco-prc-remote", phones.END)) == ["a group",
+    assert asyncio.run(phones.account_groups(axl, "voice-prc-remote", phones.END)) == ["a group",
                                                                                         "Standard CCM End Users"]
     assert "enduserdirgroupmap" in axl.queries[0]
     assert asyncio.run(phones.account_groups(axl, "x", phones.MISSING)) == [] and len(axl.queries) == 1
@@ -99,7 +99,7 @@ def test_the_accounts_groups_are_listed_for_the_warning():
 # ----- the Authentication URL (cucm/authurl.py) ---------------------------------------------------
 
 
-def ask(answer, *, userid="cisco-prc-remote", password="Remote-Secret!", device="SEP00AA00000001"):
+def ask(answer, *, userid="voice-prc-remote", password="Remote-Secret!", device="SEP00AA00000001"):
     sent = []
 
     def handler(request):
@@ -124,7 +124,7 @@ def test_cucms_answers(text, result):
     got, (request,) = ask((200, text))
     assert got == result
     assert str(request.url) == "https://cucm.example.test:8443/ccmcip/authenticate.jsp" and request.method == "POST"
-    assert parse_qs(request.content.decode()) == {"UserID": ["cisco-prc-remote"], "Password": ["Remote-Secret!"],
+    assert parse_qs(request.content.decode()) == {"UserID": ["voice-prc-remote"], "Password": ["Remote-Secret!"],
                                                   "devicename": ["SEP00AA00000001"]}
     assert "Remote-Secret" not in str(request.url) and "cookie" not in request.headers
 
@@ -162,13 +162,13 @@ def test_an_ipv6_publisher_is_written_in_brackets():
         sent.append(request)
         return httpx.Response(200, text="AUTHORIZED")
 
-    asyncio.run(authurl.check("2001:db8::10", "cisco-prc-remote", "Remote-Secret!", "SEP00AA00000001",
+    asyncio.run(authurl.check("2001:db8::10", "voice-prc-remote", "Remote-Secret!", "SEP00AA00000001",
                               transport=httpx.MockTransport(handler)))
     assert str(sent[0].url) == "https://[2001:db8::10]:8443/ccmcip/authenticate.jsp"
 
 
 def test_controlled_devices_are_desk_phones_only():
-    """Jabber clients (CSF, BOT, TCT, TAB) and CTI ports are not phones Cisco PRC can control."""
+    """Jabber clients (CSF, BOT, TCT, TAB) and CTI ports are not phones PRC can control."""
     for sql in (phones.CONTROLLED_APP_SQL, phones.CONTROLLED_END_SQL):
         assert "d.tkclass = 1" in sql and "NOT IN (72, 645)" in sql and "LIKE 'SEP%'" in sql
 
@@ -177,14 +177,14 @@ def test_controlled_devices_are_desk_phones_only():
 
 
 def _state(tmp_path, axl=None, ris=None):
-    return make_state(tmp_path, cucm=FakeCucm(axl, ris), settings={"phones.control_user": "cisco-prc-remote"})
+    return make_state(tmp_path, cucm=FakeCucm(axl, ris), settings={"phones.control_user": "voice-prc-remote"})
 
 
 def test_a_phone_missing_from_partial_answers_ages_out(tmp_path, monkeypatch):
     """A node that does not answer: the phones it holds keep their last registration for
     REGISTRATION_MAX_AGE, not longer; an older record never replaces a newer one."""
-    from ciscoprc import server
-    from ciscoprc.cucm.risport import Registration, Selection
+    from voiceprc import server
+    from voiceprc.cucm.risport import Registration, Selection
 
     now = [5000.0]
     monkeypatch.setattr(server.time, "monotonic", lambda: now[0])
@@ -212,7 +212,7 @@ def test_a_phone_missing_from_partial_answers_ages_out(tmp_path, monkeypatch):
 
 
 def test_health_waits_for_the_phones(tmp_path):
-    from ciscoprc.cucm.risport import Selection
+    from voiceprc.cucm.risport import Selection
 
     ris = Ris()
     state = _state(tmp_path, axl=Axl(), ris=ris)
@@ -222,15 +222,15 @@ def test_health_waits_for_the_phones(tmp_path):
     assert state.health()["ready"] is False  # nor where they are registered
     ris.answers.append(Selection({}))
     asyncio.run(state.load_registrations())
-    assert state.health()["ready"] is False  # nor did cisco-apps answer: nobody could open the pages
+    assert state.health()["ready"] is False  # nor did voice-apps answer: nobody could open the pages
     asyncio.run(state.apps.settings())
     assert state.health()["ready"] is True
 
 
 def test_a_refusal_reads_again_whether_the_account_controls_the_phone(tmp_path):
-    axl = Axl(apps=[{"pk": "1", "userid": "cisco-prc-remote"}], app_devices=[{"devicename": "SEP00AA00000002"}])
+    axl = Axl(apps=[{"pk": "1", "userid": "voice-prc-remote"}], app_devices=[{"devicename": "SEP00AA00000002"}])
     state = _state(tmp_path, axl=axl)
-    state.inventory = Inventory(phones={}, account="cisco-prc-remote", kind=phones.APPLICATION,
+    state.inventory = Inventory(phones={}, account="voice-prc-remote", kind=phones.APPLICATION,
                                 controlled=frozenset({"SEP00AA00000001", "SEP00AA00000002"}))
     assert state.remote.still_controls == state.still_controls
     assert asyncio.run(state.still_controls("SEP00AA00000001")) is False

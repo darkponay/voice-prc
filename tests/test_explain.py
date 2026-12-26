@@ -1,5 +1,5 @@
-"""What the pages and "cisco-prc check" say of a request that CUCM refused or did not answer (cucm/explain.py), from what
-the real clients raise for CUCM's answers. cisco-apps tests the connection: these texts name what only Cisco PRC needs (the
+"""What the pages and "voice-prc check" say of a request that CUCM refused or did not answer (cucm/explain.py), from what
+the real clients raise for CUCM's answers. voice-apps tests the connection: these texts name what only PRC needs (the
 roles for its SQL and for RisPort70) and send to the page that sets the rest."""
 
 from __future__ import annotations
@@ -10,13 +10,13 @@ import ssl
 import httpx
 import pytest
 
-from ciscoprc.cucm import explain, soap
-from ciscoprc.cucm.axl import AxlClient
-from ciscoprc.cucm.explain import CONNECTION, PHONES, REGISTRATIONS
-from ciscoprc.cucm.phones import PHONES_SQL
-from ciscoprc.cucm.risport import RisClient
+from voiceprc.cucm import explain, soap
+from voiceprc.cucm.axl import AxlClient
+from voiceprc.cucm.explain import CONNECTION, PHONES, REGISTRATIONS
+from voiceprc.cucm.phones import PHONES_SQL
+from voiceprc.cucm.risport import RisClient
 
-HOST, USER, PASSWORD = "cucm-pub.example.test", "cisco-apps-api", "Axl-Pa55word!"
+HOST, USER, PASSWORD = "cucm-pub.example.test", "voice-apps-api", "Axl-Pa55word!"
 FAULT = ('<e:Envelope xmlns:e="http://schemas.xmlsoap.org/soap/envelope/"><e:Body><e:Fault><faultcode>e:Server</faultcode>'
          "<faultstring>{}</faultstring></e:Fault></e:Body></e:Envelope>")
 
@@ -52,10 +52,10 @@ def said(doing, answer):
 
 
 @pytest.mark.parametrize("doing", [CONNECTION, PHONES, REGISTRATIONS])
-def test_a_refused_password_is_corrected_on_cisco_apps_administration(doing):
+def test_a_refused_password_is_corrected_on_voice_apps_administration(doing):
     text = said(doing, httpx.Response(401))
     assert f"CUCM refuses the account {USER} or its password (HTTP 401)" in text
-    assert "on Cisco Apps Administration (CUCM Settings)" in text and "once every 35 minutes at most" in text
+    assert "on Voice Apps Administration (CUCM Settings)" in text and "once every 35 minutes at most" in text
 
 
 @pytest.mark.parametrize("doing, roles", [
@@ -65,7 +65,7 @@ def test_a_refused_password_is_corrected_on_cisco_apps_administration(doing):
 ])
 def test_a_missing_role_is_named(doing, roles):
     text = said(doing, httpx.Response(403))
-    assert "CUCM accepts the account cisco-apps-api and its password" in text and "(HTTP 403)" in text
+    assert "CUCM accepts the account voice-apps-api and its password" in text and "(HTTP 403)" in text
     assert all(f"“{role}”" in text for role in roles), text
 
 
@@ -77,7 +77,7 @@ def test_an_account_that_axl_accepts_but_not_for_sql():
 
 def test_a_fault_of_the_connection_test_is_about_the_axl_version():
     text = said(CONNECTION, httpx.Response(500, text=FAULT.format("Unsupported version")))
-    assert "Unsupported version" in text and "is the AXL version 15.0, set on Cisco Apps Administration" in text
+    assert "Unsupported version" in text and "is the AXL version 15.0, set on Voice Apps Administration" in text
 
 
 @pytest.mark.parametrize("doing, service", [

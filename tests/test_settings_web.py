@@ -13,22 +13,22 @@ from types import SimpleNamespace
 
 import httpx
 import pytest
-from ciscoapps_client import pages, texts
-from ciscoapps_client.reading import read
-from ciscoapps_client.testing import PUBLISHER, FakeCiscoApps
+from voiceapps_client import pages, texts
+from voiceapps_client.reading import read
+from voiceapps_client.testing import PUBLISHER, FakeVoiceApps
 
-from ciscoprc.config import PAGE_SETTINGS
-from ciscoprc.cucm import soap
-from ciscoprc.phone.client import PhoneRefused
-from ciscoprc.remote import LIMIT, RemoteError
-from ciscoprc.server import NO_PASSWORD, REMOTE_PASSWORD, create_app
-from ciscoprc.web import settings
-from ciscoprc.web.views import AdminViews
+from voiceprc.config import PAGE_SETTINGS
+from voiceprc.cucm import soap
+from voiceprc.phone.client import PhoneRefused
+from voiceprc.remote import LIMIT, RemoteError
+from voiceprc.server import NO_PASSWORD, REMOTE_PASSWORD, create_app
+from voiceprc.web import settings
+from voiceprc.web.views import AdminViews
 from tests.fakecucm import API_PASSWORD, API_USER, Axl, FakeCucm, make_state
 from tests.test_remote import FakePhones
 from tests.test_web import BASE, LOGIN, ORIGIN, browser, csrf_of, login
 
-REMOTE_USER, REMOTE_SECRET, OTHER_SECRET = "cisco-prc-remote", "Remote-Secret-42!", "Other-Secret-43!"
+REMOTE_USER, REMOTE_SECRET, OTHER_SECRET = "voice-prc-remote", "Remote-Secret-42!", "Other-Secret-43!"
 SET = {"phones.live_view_seconds": 4}  # set some time ago; the other setting has its default
 SET_BY = "jdoe"
 PHONE = "SEP00AA00000001"
@@ -57,11 +57,11 @@ def save(t, **typed):
 
 @pytest.fixture
 def site(tmp_path, monkeypatch, caplog):
-    """Cisco PRC, and bjones logged in; the remote control account in CUCM (an application user controlling two phones),
+    """PRC, and bjones logged in; the remote control account in CUCM (an application user controlling two phones),
     and CUCM's authentication service: what it was asked, and what it answers. Every response is kept, and searched for
     the passwords at the end."""
     caplog.set_level(logging.DEBUG)
-    fake = FakeCiscoApps("cisco-prc", password=True)
+    fake = FakeVoiceApps("voice-prc", password=True)
     cucm = FakeCucm(Axl(apps=[{"pk": "1", "userid": REMOTE_USER}],
                         app_devices=[{"devicename": "SEP00AA00000002"}, {"devicename": PHONE}]))
     phones = []  # the phones' clients: (user, password, FakePhones)
@@ -117,7 +117,7 @@ def remote(site, button="Save", *, user=REMOTE_USER, password=REMOTE_SECRET, **t
 # ----- the page ----------------------------------------------------------------------------------
 
 
-def test_what_cisco_apps_sets_has_no_page_here(site):
+def test_what_voice_apps_sets_has_no_page_here(site):
     for gone in ("cucm", "access"):  # what version 0.1 had there
         assert site.client.get(f"/ui/settings/{gone}").status_code == 404
 
@@ -138,7 +138,7 @@ def test_the_page_shows_its_settings_and_the_suggested_values(site):
     assert "Use an account with no roles: the phones receive its password in clear." in account.text
     assert "No password is set." in account.text and "Leave both fields empty" not in account.text
     assert "Suggested Value" in live.text and live.text.endswith("seconds 3")
-    # Nothing of cisco-apps' is asked for again.
+    # Nothing of voice-apps' is asked for again.
     for gone in ("CUCM Publisher", "AXL Version", "CUCM Certificate", "Administration Groups", "Time Zone", "Restart"):
         assert gone not in page.root.text, gone
 
@@ -307,7 +307,7 @@ def test_settings_that_cannot_be_applied_at_once_are_said_to_be_saved(site, monk
     monkeypatch.setattr(site.state, "apply_settings", fails)
     page = save(site, phones_live_view_seconds="5")
     assert ("info", texts.UPDATED) in page.status
-    assert "could not take these settings at once (disk full)" in said(page) and "systemctl restart cisco-prc" in said(page)
+    assert "could not take these settings at once (disk full)" in said(page) and "systemctl restart voice-prc" in said(page)
     assert site.store.settings() == {"phones.live_view_seconds": 5}
 
 
@@ -385,7 +385,7 @@ def test_a_refused_password_is_not_saved_and_counted(site):
         assert f"Refusal {n} of {LIMIT}" in said(refused) and refused.focus == "password"
     throttled = remote(site)
     assert throttled.status_code == 429 and len(site.asked) == LIMIT  # not sent
-    assert "refused the remote control account cisco-prc-remote 2 times in a row" in said(throttled)
+    assert "refused the remote control account voice-prc-remote 2 times in a row" in said(throttled)
     assert site.store.secret(REMOTE_PASSWORD) is None
     # Kept in the database: a restart does not reset the count.
     assert [(u, c) for u, c, _ in site.store.refusals(0)] == [(REMOTE_USER, LIMIT)]
@@ -472,7 +472,7 @@ def test_groups_are_a_warning(site):
     assert ("info", texts.UPDATED) in page.status
 
 
-def test_the_remote_account_must_not_be_the_account_of_cisco_apps(site):
+def test_the_remote_account_must_not_be_the_account_of_voice_apps(site):
     refused = remote(site, user=API_USER.upper())
     assert refused.status_code == 400 and site.asked == [] and site.cucm.axl.queries == []
     assert "The remote control account cannot be the CUCM account of this server's applications" in (
@@ -517,7 +517,7 @@ def test_the_authentication_service_unreachable_is_said(site):
     assert site.state.remote.book.count(REMOTE_USER) == 1
 
 
-# ----- with the CUCM that cisco-apps gives -----------------------------------------------------------
+# ----- with the CUCM that voice-apps gives -----------------------------------------------------------
 
 
 def test_the_account_is_not_tested_nor_saved_while_cucm_is_not_set_up(site):
@@ -528,7 +528,7 @@ def test_the_account_is_not_tested_nor_saved_while_cucm_is_not_set_up(site):
     asyncio.run(take())
     refused = remote(site)
     assert refused.status_code == 503 and site.asked == [] and site.store.settings() == SET
-    assert "Update failed. CUCM is not set up yet: set it up on Cisco Apps Administration" in said(refused)
+    assert "Update failed. CUCM is not set up yet: set it up on Voice Apps Administration" in said(refused)
     assert ("info", texts.UPDATED) in save(site, phones_live_view_seconds="5").status  # what needs no test is saved
     site.fake.set_cucm(publisher="other-pub.example.test")
     asyncio.run(take())
@@ -537,16 +537,16 @@ def test_the_account_is_not_tested_nor_saved_while_cucm_is_not_set_up(site):
 
 
 @pytest.mark.parametrize("exc, why", [
-    (soap.CucmAuthError("HTTP 401"), "CUCM refuses the account cisco-apps-api or its password"),
+    (soap.CucmAuthError("HTTP 401"), "CUCM refuses the account voice-apps-api or its password"),
     (soap.CucmFault("no SELECT permission"), "refuses its reading of the phones (no SELECT permission)"),
     (httpx.ConnectError("connection refused"), f"cannot reach {PUBLISHER} on port 8443"),
 ])
-def test_what_keeps_cisco_prc_from_reading_the_account_is_said(site, exc, why):
-    """cisco-apps' account, not the one on the page: no field is marked."""
+def test_what_keeps_voice_prc_from_reading_the_account_is_said(site, exc, why):
+    """voice-apps' account, not the one on the page: no field is marked."""
     site.cucm.axl.fail = exc
     refused = remote(site)
     assert refused.status_code == 400 and site.asked == [] and site.store.settings() == SET
-    assert "Cisco PRC could not read the account cisco-prc-remote in CUCM." in said(refused)
+    assert "PRC could not read the account voice-prc-remote in CUCM." in said(refused)
     assert why in said(refused) and refused.problems == {}
 
 

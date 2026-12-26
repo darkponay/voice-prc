@@ -1,4 +1,4 @@
-"""The phones' own web server (phone/client.py) and the keys Cisco PRC may send (phone/keys.py)."""
+"""The phones' own web server (phone/client.py) and the keys PRC may send (phone/keys.py)."""
 
 from __future__ import annotations
 
@@ -10,9 +10,9 @@ import httpx
 import pytest
 from defusedxml import ElementTree
 
-from ciscoprc.phone import client as phone_client
-from ciscoprc.phone import keys
-from ciscoprc.phone.client import PhoneClient, PhoneFailed, PhoneRefused, PhoneUnreachable
+from voiceprc.phone import client as phone_client
+from voiceprc.phone import keys
+from voiceprc.phone.client import PhoneClient, PhoneFailed, PhoneRefused, PhoneUnreachable
 
 IP = "192.0.2.50"
 OK = (b'<?xml version="1.0" encoding="utf-8"?><CiscoIPPhoneResponse>'
@@ -35,7 +35,7 @@ class Phone:
 
 def run(phone, call):
     async def go():
-        client = PhoneClient("cisco-prc-remote", "Remote-Secret!", transport=httpx.MockTransport(phone.handler))
+        client = PhoneClient("voice-prc-remote", "Remote-Secret!", transport=httpx.MockTransport(phone.handler))
         try:
             return await call(client)
         finally:
@@ -50,8 +50,8 @@ def test_a_screenshot_is_one_get_with_the_accounts_credentials():
     assert (data, kind) == (b"BM....", "image/bmp")
     (request,) = phone.requests
     assert request.method == "GET" and str(request.url) == f"http://{IP}/CGI/Screenshot"
-    expected = "Basic " + base64.b64encode(b"cisco-prc-remote:Remote-Secret!").decode()
-    assert request.headers["Authorization"] == expected and request.headers["User-Agent"] == "Cisco PRC"
+    expected = "Basic " + base64.b64encode(b"voice-prc-remote:Remote-Secret!").decode()
+    assert request.headers["Authorization"] == expected and request.headers["User-Agent"] == "voice-prc"
     assert "cookie" not in request.headers
 
 
@@ -220,7 +220,7 @@ def test_a_phone_that_answers_too_slowly_is_given_up(monkeypatch):
             return httpx.Response(200, content=drip(), headers={"Content-Type": "image/bmp"})
 
     async def go():
-        client = PhoneClient("cisco-prc-remote", "Remote-Secret!", transport=Slow())
+        client = PhoneClient("voice-prc-remote", "Remote-Secret!", transport=Slow())
         try:
             return await client.screenshot(IP)
         finally:

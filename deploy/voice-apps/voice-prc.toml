@@ -1,0 +1,3 @@
+# PRC on this host (voice-apps' preset gives its name, its address and its right to the CUCM account's password).
+# Written by PRC's deploy/install.sh.
+shared_login = true

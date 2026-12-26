@@ -2,7 +2,7 @@ from pathlib import Path
 
 import pytest
 
-from ciscoprc import config
+from voiceprc import config
 
 EXAMPLE = Path(__file__).resolve().parents[1] / "config.example.toml"
 
@@ -15,8 +15,8 @@ def test_example_config_loads():
     assert set(cfg.origins.values()) == {"default"}
     assert cfg.phones.control_user == "" and cfg.phones.live_view_seconds == 3
     assert cfg.web.admin_base_url == "https://svc.example.net/prc"
-    assert cfg.web.listen_socket == "/run/cisco-prc/http.sock" and cfg.web.listen_port == 8087
-    assert str(cfg.database.path).replace("\\", "/") == "/var/lib/cisco-prc/cisco-prc.db"
+    assert cfg.web.listen_socket == "/run/voice-prc/http.sock" and cfg.web.listen_port == 8087
+    assert str(cfg.database.path).replace("\\", "/") == "/var/lib/voice-prc/voice-prc.db"
 
 
 def _load(tmp_path, text="", settings=None):
@@ -68,19 +68,19 @@ def test_the_config_pages_address_is_checked(tmp_path):
 
 
 def test_ipv6_publisher_url_is_bracketed():
-    from ciscoprc.cucm.axl import AxlClient
+    from voiceprc.cucm.axl import AxlClient
 
     assert AxlClient("fd00::10", "u", "p").url == "https://[fd00::10]:8443/axl/"
 
 
 def test_web_checks(tmp_path):
-    cfg = _load(tmp_path, '[web]\nlisten_socket = "/run/cisco-prc/http.sock"\n')
-    assert cfg.web.listen_socket == "/run/cisco-prc/http.sock"
+    cfg = _load(tmp_path, '[web]\nlisten_socket = "/run/voice-prc/http.sock"\n')
+    assert cfg.web.listen_socket == "/run/voice-prc/http.sock"
     with pytest.raises(config.ConfigError, match="absolute path"):
         _load(tmp_path, '[web]\nlisten_socket = "http.sock"\n')
 
 
-def test_what_cisco_apps_sets_now_is_ignored_in_the_file_and_said(tmp_path):
+def test_what_voice_apps_sets_now_is_ignored_in_the_file_and_said(tmp_path):
     """The settings of version 0.1 that every application shares now: the file does not stop the service."""
     cfg = _load(tmp_path, """[cucm]
 publisher = "bad:8443"
@@ -92,7 +92,7 @@ timezone = "Mars/Olympus"
 admin_users = ["bjones"]
 """)
     assert cfg.web.admin_base_url == "https://svc.example.net/prc"
-    where = "set on Cisco Apps Administration, for every application of this server"
+    where = "set on Voice Apps Administration, for every application of this server"
     assert len(cfg.notes) == 3 and all(where in note and "Remove it from config.toml." in note for note in cfg.notes)
     assert any("[cucm] section: ignored" in note for note in cfg.notes)
     assert any("web.timezone = " in note for note in cfg.notes) and any("web.admin_users = " in note for note in cfg.notes)
@@ -105,10 +105,10 @@ admin_users = ["bjones"]
 
 # A bootstrap file as the installer writes it on a real host (every page setting is in its database).
 INSTALLED = """[database]
-path = "/var/lib/cisco-prc/cisco-prc.db"
+path = "/var/lib/voice-prc/voice-prc.db"
 
 [web]
-listen_socket = "/run/cisco-prc/http.sock"
+listen_socket = "/run/voice-prc/http.sock"
 listen_host = "127.0.0.1"
 listen_port = 8087
 trusted_proxies = ["127.0.0.1", "::1"]
@@ -130,12 +130,12 @@ def test_the_installers_bootstrap_file_loads_with_no_note(tmp_path):
     path.write_text(INSTALLED, encoding="utf-8")
     cfg = config.load(path)
     assert cfg.notes == () and set(cfg.origins.values()) == {"default"}
-    assert cfg.web.listen_socket == "/run/cisco-prc/http.sock"
+    assert cfg.web.listen_socket == "/run/voice-prc/http.sock"
     assert cfg.web.admin_base_url == "https://svc.example.net/prc"
-    assert str(cfg.database.path).replace("\\", "/") == "/var/lib/cisco-prc/cisco-prc.db"
-    settings = {"phones.control_user": "cisco-prc-remote", "phones.live_view_seconds": 5}
+    assert str(cfg.database.path).replace("\\", "/") == "/var/lib/voice-prc/voice-prc.db"
+    settings = {"phones.control_user": "voice-prc-remote", "phones.live_view_seconds": 5}
     cfg = config.load(path, settings)
-    assert cfg.notes == () and cfg.phones.control_user == "cisco-prc-remote"
+    assert cfg.notes == () and cfg.phones.control_user == "voice-prc-remote"
     assert {k for k, v in cfg.origins.items() if v == "database"} == set(settings)
 
 
@@ -155,8 +155,8 @@ def test_page_settings_in_the_file_are_ignored_and_reported(tmp_path):
         "yet).",)
 
     # The database's values are used, the file's never.
-    cfg = config.load(path, {"phones.control_user": "cisco-prc-remote"})
-    assert cfg.phones.control_user == "cisco-prc-remote" and cfg.phones.live_view_seconds == 3 and len(cfg.notes) == 1
+    cfg = config.load(path, {"phones.control_user": "voice-prc-remote"})
+    assert cfg.phones.control_user == "voice-prc-remote" and cfg.phones.live_view_seconds == 3 and len(cfg.notes) == 1
     assert cfg.origins["phones.control_user"] == "database" and cfg.origins["phones.live_view_seconds"] == "default"
 
     # Ignored values are not checked either; one page setting alone gets its own wording.
@@ -174,11 +174,11 @@ def test_page_settings_in_the_file_are_ignored_and_reported(tmp_path):
 
 def test_the_remote_control_settings(tmp_path):
     """phones.control_user: a CUCM user ID (empty: remote control off); phones.live_view_seconds: 2 to 60. (That it is
-    not cisco-apps' own CUCM account: tests/test_shared_settings.py, cisco-apps may change its account at any time.)"""
+    not voice-apps' own CUCM account: tests/test_shared_settings.py, voice-apps may change its account at any time.)"""
     off = _load(tmp_path)
     assert off.phones.control_user == "" and off.phones.live_view_seconds == 3
-    on = _load(tmp_path, settings={"phones.control_user": "cisco-prc-remote", "phones.live_view_seconds": 5})
-    assert on.phones.control_user == "cisco-prc-remote" and on.phones.live_view_seconds == 5
+    on = _load(tmp_path, settings={"phones.control_user": "voice-prc-remote", "phones.live_view_seconds": 5})
+    assert on.phones.control_user == "voice-prc-remote" and on.phones.live_view_seconds == 5
     assert on.origins["phones.control_user"] == "database"
     assert config.setting_menu("phones.control_user") == config.REMOTE_MENU == "System > Remote Control Settings"
     for bad, match in (("svc:remote", "no “:”"), ('re"mote', "phones.control_user")):

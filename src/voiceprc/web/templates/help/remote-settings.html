@@ -1,0 +1,52 @@
+<h2>Remote Control Settings</h2>
+<p>System > Remote Control Settings sets the account with which PRC reaches the phones, and how often the
+live view reads a screen. PRC uses what you save at once. A phone's page already open keeps its live view's
+interval until it is loaded again.</p>
+
+<h3>The remote control account</h3>
+<p>A phone obeys a request (a screenshot, a key) only with the user ID and password of a CUCM user that controls
+it: the phone asks CUCM (its Authentication URL), which checks the password and the user's Controlled Devices.
+Create, in Cisco Unified CM Administration, a dedicated account for PRC:</p>
+<ul>
+  <li>an application user (User Management > Application User) or an end user, <b>with no roles and in no access
+    control group</b>: the phones' web servers speak plain HTTP, so its password crosses the network in clear.
+    Never use an administrator's account, nor the CUCM account set on Voice Apps Administration (refused);</li>
+  <li>with the phones PRC may control in its Controlled Devices (Device Information, Device Association):
+    only those phones show their screen and take keys;</li>
+  <li>with a credential policy whose password does not expire, or keep PRC's copy up to date.</li>
+</ul>
+
+{%- import "voiceapps/fields.html" as kit with context %}
+<h3>Fields</h3>
+{{ kit.descriptions(fields) }}
+
+<h3>Buttons</h3>
+<dl>
+  <dt>Save</dt>
+  <dd>A change of the account or of its password is tested first, as the phones will check it: PRC reads
+    the account in CUCM (AXL: does it exist, which phones does it control), then asks CUCM's authentication
+    service (https://publisher:8443/ccmcip/authenticate.jsp) whether it may control one of its Controlled
+    Devices. Nothing is saved if it does not work. A warning lists the access control groups the account belongs
+    to, if any.</dd>
+  <dt>Set to Default</dt>
+  <dd>Puts the suggested value of the live view on the page. The account and its password stay as they are. Nothing is
+    saved before Save.</dd>
+  <dt>Test Account</dt>
+  <dd>Runs the same test with the account and the password on the page (the saved password when both fields are empty),
+    and saves nothing. The Status box shows the result.</dd>
+</dl>
+<p>Only when the settings in the database are not valid, the fields show the values in use, and the list Saved Settings
+That Cannot Be Used the saved ones. Save replaces the saved values with those of the page.</p>
+<p>CUCM counts a wrong password as a failed logon of the account. PRC counts the refusals of the account
+together, whatever sent the password (this test, the phones, the command line), and keeps the count across
+restarts: after 2 refusals in a row, it sends nothing with the account until 30 minutes pass without one: neither to the
+phones, nor for a test, nor to save a new password. So it never locks the account by itself: CUCM locks it after 5
+failed logons in 30 minutes with its Default Credential Policy, and after 3 in 15 minutes with its Enhanced Security
+Credential Policy. An accepted test ends the count, as in CUCM, and the pause that follows a phone's refusal.</p>
+
+<h3>Related Topics</h3>
+<ul>
+  <li><a href="{{ help_url }}/remote-control">Remote Control</a></li>
+  <li><a href="{{ help_url }}/settings-pages">Settings of PRC</a></li>
+  <li><a href="{{ help_url }}/troubleshooting">Troubleshooting</a></li>
+</ul>

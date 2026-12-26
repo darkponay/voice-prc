@@ -1,28 +1,28 @@
-# Cisco PRC
+# PRC
 
-**Cisco Phone Remote Control**: Cisco PRC shows the screen of Cisco IP phones and presses their keys, from the web.
+**Phone Remote Control**: PRC shows the screen of Cisco IP phones and presses their keys, from the web.
 
 Not a Cisco product.
 
 ## What it is for
 
-A user calls about a desk phone. You need to see what this phone shows, and to press a key or two on it. Cisco PRC
-does this from a web page: nobody walks to the phone.
+A user calls about a desk phone. You need to see what this phone shows, and to press a key or two on it. PRC does this
+from a web page: nobody walks to the phone.
 
 It is for the administrators of a Cisco Unified Communications Manager (CUCM) with Cisco desk phones. With it, they
 help a user, check a phone's settings, or try a feature on a phone that is far away.
 
 ## What it does
 
-- **The desk phones of CUCM in one list**: their lines, their registration, their IP address, and whether Cisco PRC
-  may control them. Search and sort as on CUCM's own pages.
+- **The desk phones of CUCM in one list**: their lines, their registration, their IP address, and whether PRC may
+  control them. Search and sort as on CUCM's own pages.
 - **The screen of a phone**, as it is now.
 - **A live view**: the screen is read again every few seconds while you watch it.
 - **The keys of the phone**: softkeys, navigation, keypad, lines, features, call and audio keys. A key acts at once,
   and the page shows the screen as the phone redrew it.
 - **A number to dial** on the phone.
 - **A log**: each key and each number, with the administrator's user ID and the phone.
-- **Care with the password**: Cisco PRC stops sending a refused password before CUCM locks the account.
+- **Care with the password**: PRC stops sending a refused password before CUCM locks the account.
 
 ## What it does not do
 
@@ -32,26 +32,25 @@ help a user, check a phone's settings, or try a feature on a phone that is far a
   list Jabber nor CTI ports.
 - It cannot encrypt what it sends to the phones: they take these requests over plain HTTP only. For this reason, it
   uses a CUCM account that has no right at all.
-- It has no users of its own: every administrator of the server sees and controls every phone that Cisco PRC may
-  control.
+- It has no users of its own: every administrator of the server sees and controls every phone that PRC may control.
 
 ## How it works
 
 ```
-administrator's browser ── HTTPS ── Apache ── Cisco PRC ── AXL, RisPort70 ── CUCM publisher
-                                                  │                              ▲
-                                                  └── HTTP (port 80) ── phone ───┘ authenticate.jsp
-                                                      /CGI/Screenshot              (the phone checks
-                                                      /CGI/Execute                  the account)
+administrator's browser ── HTTPS ── Apache ── PRC ── AXL, RisPort70 ── CUCM publisher
+                                               │                              ▲
+                                               └── HTTP (port 80) ── phone ───┘ authenticate.jsp
+                                                   /CGI/Screenshot              (the phone checks
+                                                   /CGI/Execute                  the account)
 ```
 
-Cisco PRC reads the phones in CUCM (AXL), and where each one is registered (RisPort70). The phone's own web server
-does the rest: it sends a picture of its screen, and it takes the keys to press.
+PRC reads the phones in CUCM (AXL), and where each one is registered (RisPort70). The phone's own web server does the
+rest: it sends a picture of its screen, and it takes the keys to press.
 
-A phone obeys only a CUCM account that controls it. This is the **remote control account**, which you create in CUCM
-for Cisco PRC. At each request, the phone asks CUCM whether the account and its password are right.
+A phone obeys only a CUCM account that controls it. This is the **remote control account**, which you create in CUCM for
+PRC. At each request, the phone asks CUCM whether the account and its password are right.
 
-It is installed by [Cisco Apps](https://github.com/darkponay/cisco-apps), next to the other applications of the same
+It is installed by [Voice Apps](https://github.com/darkponay/voice-apps), next to the other applications of the same
 server, and shares their login page and their menu.
 
 ## Documentation
@@ -68,5 +67,5 @@ The pages have their own help: **Help > Contents**, and **Help > This Page**.
 
 ## Status
 
-> Cisco PRC 0.3.0. It was installed on a Debian 13 server. Its screens and its keys were tested with simulated phones
-> only: see [what was not tested](docs/develop.md#not-tested).
+> PRC 0.3.0. It was installed on a Debian 13 server. Its screens and its keys were tested with simulated phones only:
+> see [what was not tested](docs/develop.md#not-tested).

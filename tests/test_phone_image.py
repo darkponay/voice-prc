@@ -7,8 +7,8 @@ import zlib
 
 import pytest
 
-from ciscoprc.phone import image
-from ciscoprc.phone.image import ImageError, to_png
+from voiceprc.phone import image
+from voiceprc.phone.image import ImageError, to_png
 
 
 def bmp(width, height, bits, rows, *, palette=(), header=40, compression=0, masks=None, top_down=False,
@@ -35,7 +35,7 @@ def bmp(width, height, bits, rows, *, palette=(), header=40, compression=0, mask
 
 
 def decode(png: bytes):
-    """(width, height, colour type, depth, palette, rows): a PNG as Cisco PRC writes it (filter 0)."""
+    """(width, height, colour type, depth, palette, rows): a PNG as PRC writes it (filter 0)."""
     assert png[:8] == b"\x89PNG\r\n\x1a\n"
     at, chunks = 8, {}
     while at < len(png):
@@ -122,7 +122,7 @@ def test_a_png_is_passed_on_as_it_is():
 
 @pytest.mark.parametrize("data, why", [
     (b"<CiscoIPPhoneError Number=\"4\"/>", "with text"),
-    (b"GIF89a....", "a format Cisco PRC cannot read"),
+    (b"GIF89a....", "a format PRC cannot read"),
     (b"BM\x00", "cut short"),
     (b"\x89PNG\r\n\x1a\n" + b"\x00" * 8, "without its header"),
 ])

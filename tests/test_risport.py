@@ -4,8 +4,8 @@ import re
 import httpx
 import pytest
 
-from ciscoprc.cucm import soap
-from ciscoprc.cucm.risport import RisClient
+from voiceprc.cucm import soap
+from voiceprc.cucm.risport import RisClient
 
 
 def device(name, status="Registered", ip="198.51.100.234", ts=1794900000):

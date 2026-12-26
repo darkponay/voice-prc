@@ -1,16 +1,16 @@
 """A fresh install's whole life, from the installer's bootstrap file to an administrator pressing a phone's key.
 
 1. deploy/install.sh writes the bootstrap file (config.example.toml, for the host); there is no database yet;
-2. serve() starts while CUCM is not set up in cisco-apps: the pages open and say so, nothing is sent anywhere;
-3. CUCM is set up on Cisco Apps Administration: Cisco PRC reads the phones at once, without a restart and without anyone
+2. serve() starts while CUCM is not set up in voice-apps: the pages open and say so, nothing is sent anywhere;
+3. CUCM is set up on Voice Apps Administration: PRC reads the phones at once, without a restart and without anyone
    typing CUCM's settings for it;
 4. an administrator sets the remote control account, which CUCM's authentication service checks, then sees a phone's screen
    and presses a key, at once too;
-5. "cisco-prc check" reads the same things, "cisco-prc settings" says where each setting comes from;
-6. started again while cisco-apps does not run: the phones are read with the settings cisco-apps last gave.
+5. "voice-prc check" reads the same things, "voice-prc settings" says where each setting comes from;
+6. started again while voice-apps does not run: the phones are read with the settings voice-apps last gave.
 
 serve() itself builds the service, with its jobs and its real clients (uvicorn.Server is replaced by one that serves the app
-through a TestClient, as Apache would send it: /prc/ to /ui/, with X-Cisco-Prc-Https). Nothing reaches the network: `Lab`
+through a TestClient, as Apache would send it: /prc/ to /ui/, with X-Voice-Prc-Https). Nothing reaches the network: `Lab`
 answers in place of httpx's connections, for CUCM (AXL, RisPort70, the authentication service) and for the phone. No
 password ever appears in a response, a log record or the command line's output."""
 
@@ -26,19 +26,19 @@ from datetime import date
 from pathlib import Path
 from urllib.parse import parse_qs
 
-import ciscoapps_client
+import voiceapps_client
 import httpx
 import pytest
 import uvicorn
-from ciscoapps_client import COOKIE
-from ciscoapps_client.reading import read
-from ciscoapps_client.testing import PUBLISHER, FakeCiscoApps
+from voiceapps_client import COOKIE
+from voiceapps_client.reading import read
+from voiceapps_client.testing import PUBLISHER, FakeVoiceApps
 from starlette.testclient import TestClient
 
-from ciscoprc import cli
-from ciscoprc import server as server_module
-from ciscoprc.config import PAGE_SETTINGS
-from ciscoprc.store import Store
+from voiceprc import cli
+from voiceprc import server as server_module
+from voiceprc.config import PAGE_SETTINGS
+from voiceprc.store import Store
 from tests.fakecucm import API_PASSWORD, API_USER, CONTROL_PASSWORD, CONTROL_USER
 from tests.test_remote import SCREEN
 from tests.test_risport import device, response
@@ -49,29 +49,29 @@ EXAMPLE = ROOT / "config.example.toml"
 HOST = "svc.example.test"  # install.sh --host svc.example.test
 SITE = f"https://{HOST}"  # what the browser opens
 BASE = f"{SITE}/prc"  # web.admin_base_url, as the installer writes it
-SOCKET = "/run/cisco-prc/http.sock"
+SOCKET = "/run/voice-prc/http.sock"
 ORIGIN = {"Origin": SITE}
-APACHE = {"X-Cisco-Prc-Https": "1", "X-Forwarded-For": "192.0.2.10"}  # what Apache's HTTPS site adds
+APACHE = {"X-Voice-Prc-Https": "1", "X-Forwarded-For": "192.0.2.10"}  # what Apache's HTTPS site adds
 PHONE, PHONE_IP = "SEP00AA00000001", "192.0.2.50"
 
 
 def installers_bootstrap(tmp_path: Path) -> tuple[Path, Path]:
     """The bootstrap file as install.sh's bootstrap_file() writes it for HOST: its first line, then config.example.toml,
-    with svc.example.net replaced by the host. Only the database's path is moved, from /var/lib/cisco-prc (the folder
+    with svc.example.net replaced by the host. Only the database's path is moved, from /var/lib/voice-prc (the folder
     state_dir() makes, 0700) to one here. Returns the file and the database's path (not created)."""
     script = INSTALL.read_text(encoding="utf-8")
     # What this function does is what these lines of install.sh do.
     assert r'''printf '# Written by deploy/install.sh on %s for %s.\n' "$(date +%Y-%m-%d)" "$HOST"''' in script
     assert r'''sed "s/svc\.example\.net/$HOST/g" "$CODE/config.example.toml"''' in script
-    assert 'install -d -m 700 -o cisco-prc -g cisco-prc "$STATE"' in script and "STATE=/var/lib/cisco-prc" in script
+    assert 'install -d -m 700 -o voice-prc -g voice-prc "$STATE"' in script and "STATE=/var/lib/voice-prc" in script
     text = f"# Written by deploy/install.sh on {date.today():%Y-%m-%d} for {HOST}.\n"
     text += EXAMPLE.read_text(encoding="utf-8").replace("svc.example.net", HOST)
-    state = tmp_path / "var-lib-cisco-prc"
+    state = tmp_path / "var-lib-voice-prc"
     state.mkdir()
     if os.name == "posix":
         state.chmod(0o700)
-    database = state / "cisco-prc.db"
-    written = 'path = "/var/lib/cisco-prc/cisco-prc.db"'
+    database = state / "voice-prc.db"
+    written = 'path = "/var/lib/voice-prc/voice-prc.db"'
     assert text.count(written) == 1
     text = text.replace(written, f'path = "{database.as_posix()}"')
     assert f'admin_base_url = "{BASE}"' in text and f'listen_socket = "{SOCKET}"' in text
@@ -161,13 +161,13 @@ def health(client, until) -> dict:
 
 
 def test_a_fresh_install_from_the_installers_file_to_a_key_pressed_on_a_phone(tmp_path, monkeypatch, capsys, caplog, lab):
-    monkeypatch.delenv("CISCO_PRC_CONFIG", raising=False)
+    monkeypatch.delenv("VOICE_PRC_CONFIG", raising=False)
     caplog.set_level(logging.DEBUG)
-    fake = FakeCiscoApps("cisco-prc", password=True, timezone="Europe/Paris")
+    fake = FakeVoiceApps("voice-prc", password=True, timezone="Europe/Paris")
     fake.set_cucm(publisher="", api_user="", password="")  # its own setup is not finished
-    for module in (cli, server_module, ciscoapps_client):  # wherever serve() and the commands make their client
-        if hasattr(module, "CiscoApps"):
-            monkeypatch.setattr(module, "CiscoApps", lambda key, *a, **k: fake.client())
+    for module in (cli, server_module, voiceapps_client):  # wherever serve() and the commands make their client
+        if hasattr(module, "VoiceApps"):
+            monkeypatch.setattr(module, "VoiceApps", lambda key, *a, **k: fake.client())
     seen = []
 
     def shown(client, path, **more):
@@ -186,20 +186,20 @@ def test_a_fresh_install_from_the_installers_file_to_a_key_pressed_on_a_phone(tm
     def first_day(client):
         # ----- 2. CUCM is not set up yet ---------------------------------------------------------
         answer = health(client, lambda h: "is not set up yet" in h["CUCM"])
-        assert answer["ready"] is False and answer["login (cisco-apps)"] == "answers"
-        if os.name == "posix":  # it keeps passwords: Cisco PRC's own user only
+        assert answer["ready"] is False and answer["login (voice-apps)"] == "answers"
+        if os.name == "posix":  # it keeps passwords: PRC's own user only
             assert stat.S_IMODE(database.stat().st_mode) == 0o600
         assert client.get("/ui/").headers["location"] == f"{BASE}/about"
-        assert client.get("/ui/about").headers["location"] == f"{SITE}/?app=cisco-prc"  # the host's login page
+        assert client.get("/ui/about").headers["location"] == f"{SITE}/?app=voice-prc"  # the host's login page
         client.cookies.set(COOKIE, fake.log_in("jdupont", "Jeanne Dupont"), domain=HOST, path="/")
         about = shown(client, "/ui/about")
-        assert "Cisco Phone Remote Control" in about and "jdupont" in about
-        assert "CUCM is not set up yet: set it up on Cisco Apps Administration" in shown(client, "/ui/phones")
+        assert "Phone Remote Control" in about and "jdupont" in about
+        assert "CUCM is not set up yet: set it up on Voice Apps Administration" in shown(client, "/ui/phones")
         assert lab.asked == []
 
         # ----- 3. then it is ------------------------------------------------------------------------
         fake.set_cucm(publisher=PUBLISHER, api_user=API_USER, password=API_PASSWORD)
-        client.get("/ui/phones")  # any page shows Cisco PRC that the settings changed (else within 30 seconds)
+        client.get("/ui/phones")  # any page shows PRC that the settings changed (else within 30 seconds)
         answer = health(client, lambda h: h["ready"])
         assert answer["CUCM"] == "set up" and answer["phones"] == 1 and answer["phones controlled"] == 0
         page = shown(client, "/ui/phones")
@@ -236,15 +236,15 @@ def test_a_fresh_install_from_the_installers_file_to_a_key_pressed_on_a_phone(tm
     assert f'"{CONTROL_USER}"' in out and "by jdupont)" in out
     seen.append(out)
 
-    # ----- 6. started again, without cisco-apps --------------------------------------------------
+    # ----- 6. started again, without voice-apps --------------------------------------------------
     fake.down = True
 
-    def without_cisco_apps(client):
-        answer = health(client, lambda h: h["phones controlled"] == 1 and h["login (cisco-apps)"] == "does not answer")
+    def without_voice_apps(client):
+        answer = health(client, lambda h: h["phones controlled"] == 1 and h["login (voice-apps)"] == "does not answer")
         assert answer["ready"] is False and answer["CUCM"] == "set up"  # the phones are read, the pages wait
         assert client.get("/ui/phones").status_code == 503
 
-    served(monkeypatch, without_cisco_apps)
+    served(monkeypatch, without_voice_apps)
     before = len(lab.asked)
     assert cli.serve(cli.effective_config(config)) == 0
     assert ("axl", API_USER) in lab.asked[before:]

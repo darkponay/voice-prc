@@ -1,3 +1,0 @@
-# Cisco PRC on this host (cisco-apps' preset gives its name, its address and its right to the CUCM account's password).
-# Written by Cisco PRC's deploy/install.sh.
-shared_login = true

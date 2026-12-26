@@ -1,0 +1,62 @@
+<h2>Remote Control</h2>
+<p>Device > Phone, then a device name, opens the phone's Remote Control page: its screen as it was when the page
+loaded, its keys, a number to dial, and what CUCM knows of it. When PRC cannot reach the phone (it is not
+controlled, or not registered), the page has no Keys and no Dial, and the Status box says why.</p>
+
+<h3>Phone Screen</h3>
+<p>PRC asks the phone for its screen (CGI/Screenshot) when the page opens, and shows it as the phone
+sent it (converted to PNG), with the time it was taken. An older phone takes a few seconds to send it. Refresh, in the
+toolbar, takes a new one.</p>
+<p>Start Live View, in the toolbar, reads the screen again every 3 seconds (Live View Refresh, on
+<a href="{{ help_url }}/remote-settings">Remote Control Settings</a>, sets another time),
+never before the phone has sent the last
+one, and only while the browser tab is visible; Stop Live View stops it. Watching a phone does not count as using
+the session: an administrator who only watches is logged out after the idle time, as in CUCM. The live view needs
+JavaScript, so its button is not there without it; the rest of the page works.</p>
+
+<h3>Keys</h3>
+<p>Each button presses one key of the phone (CGI/Execute), as a finger would: the softkeys (1 to 5, from the
+left, under the screen), the navigation cluster (arrows, Select, Back), the keypad, the phone's lines (as
+configured in CUCM), the feature keys (Messages, Directories, Services, Settings, Info…), the call keys and the
+audio keys (Headset, Speaker, Mute, Volume). The call keys follow the phone's model: on the 8800, 8900, 9800 and
+9900 phones, the fixed Transfer, Conference and Hold keys (Key:FixedFeature1 to 3) and Release; on the others,
+Hold and Release (Transfer and Conference are softkeys there). Keys are sent one at a time, in the order
+pressed; the screen is read again right after.</p>
+<p>A key name the phone does not know is refused by the phone: the line under the screen says so (the Status box
+without JavaScript). But a key the model lacks, or a softkey not shown at that moment, may be dropped by the
+phone without a word: the screen read right after the key shows what happened. A call answered, made or ended
+here is a real call, on the user's phone.</p>
+
+<h3>Dial</h3>
+<p>The phone dials the number typed on its primary line (Dial:), as if typed on the keypad off-hook: digits,
+* and #, a + in front (Cisco's notes do not list the + for Dial:, so a model may refuse it); spaces, dots,
+dashes and brackets are dropped. With JavaScript, the number stays in the field until the server has taken it.</p>
+
+<h3>When the screen or the keys are not available</h3>
+<dl>
+  <dt>The remote control account does not control the phone</dt>
+  <dd>Add the phone to the account's Controlled Devices in Cisco Unified CM Administration (User Management >
+    Application User or End User, Device Information). PRC reads them again every 5 minutes, and when the
+    page opens (every 30 seconds at most).</dd>
+  <dt>Not registered</dt>
+  <dd>The phone is not registered with CUCM, or RisPort70 gives no address for it: PRC cannot reach
+    it.</dd>
+  <dt>Is Web Access enabled on it in CUCM?</dt>
+  <dd>The phone's web server is off (Phone Configuration, Product Specific Configuration Layout, Web Access), or
+    it does not answer CGI/Screenshot or CGI/Execute.</dd>
+  <dt>A phone refused the remote control account</dt>
+  <dd>The phone's CUCM refused the account's password (changed, expired, or the account is locked). So that CUCM
+    does not lock it, PRC then sends nothing to any phone for 35 minutes, longer than CUCM's lockout (30 minutes
+    with its Default Credential Policy), and then tries once. If the password changed, save the new one on Remote
+    Control Settings: PRC uses it at once. After 2 refusals in a row, it also waits 30 minutes before it takes
+    a new password.</dd>
+</dl>
+<p>Each key pressed and each number dialed is logged with your user ID and the phone's device name and address
+(<code>journalctl -u voice-prc</code>).</p>
+
+<h3>Related Topics</h3>
+<ul>
+  <li><a href="{{ help_url }}/phones">Find and List Phones</a></li>
+  <li><a href="{{ help_url }}/remote-settings">Remote Control Settings</a></li>
+  <li><a href="{{ help_url }}/troubleshooting">Troubleshooting</a></li>
+</ul>

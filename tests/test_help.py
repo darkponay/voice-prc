@@ -8,13 +8,13 @@ import time
 from pathlib import Path
 
 import pytest
-from ciscoapps_client.reading import read
-from ciscoapps_client.testing import IDLE_SECONDS, MAX_SECONDS
-from ciscoapps_client.web import WARNING_SECONDS
+from voiceapps_client.reading import read
+from voiceapps_client.testing import IDLE_SECONDS, MAX_SECONDS
+from voiceapps_client.web import WARNING_SECONDS
 
-from ciscoprc.cucm.phones import NO_ACCOUNT, Inventory, Phone
-from ciscoprc.web import settings, views
-from ciscoprc.web.views import AdminViews
+from voiceprc.cucm.phones import NO_ACCOUNT, Inventory, Phone
+from voiceprc.web import settings, views
+from voiceprc.web.views import AdminViews
 from tests.test_web import BASE, LOGIN, login, show, web  # noqa: F401 - pytest fixture
 
 HELP = Path(views.__file__).parent / "templates" / "help"
@@ -43,26 +43,26 @@ def test_login_lands_on_about_as_cucms_home_page(web, monkeypatch):  # noqa: F81
     monkeypatch.setattr(views, "system", lambda: "Debian GNU/Linux 13 (trixie)")
     monkeypatch.setattr(views.socket, "gethostname", lambda: "svc1")
     monkeypatch.setattr(views.platform, "python_version", lambda: "3.13.5")
-    # The phones, Cisco PRC's read of CUCM, read 2.5 minutes ago.
+    # The phones, PRC's read of CUCM, read 2.5 minutes ago.
     state.inventory = Inventory(loaded_at=time.monotonic() - 150)
     about = login(client)
-    assert client.get("/ui/").headers["location"] == f"{BASE}/about"  # Cisco PRC's own address
+    assert client.get("/ui/").headers["location"] == f"{BASE}/about"  # PRC's own address
     page = read(about)
-    assert about.status_code == 200 and page.tab == "Cisco Phone Remote Control"
+    assert about.status_code == 200 and page.tab == "Phone Remote Control"
     # CUCM's title bar, empty; no toolbar, no Related Links, and a Status box only with a message.
     assert (page.title, page.toolbar, page.bottom, page.related, page.status) == ("", [], [], [], [])
     parts = home(page)
     assert parts["facts"] == [
-        "Cisco Phone Remote Control", "System version: 9.8.7",
+        "Phone Remote Control", "System version: 9.8.7",
         "Installation: Debian GNU/Linux 13 (trixie), Python 3.13.5, server svc1",
         "Last Successful CUCM Read: 2 minutes ago"]  # CUCM's: its last backup
     # CUCM shows the login before this one: there is none yet.
     assert parts["login"] == "User bjones has no earlier login to this server on record."
-    # The first two: the same as on cisco-apps' login page (its preset, share/products/cisco-prc.toml).
+    # The first two: the same as on voice-apps' login page (its preset, share/products/voice-prc.toml).
     assert parts["notice"] == [
-        "Cisco PRC shows the screen of Cisco IP phones and presses their keys, from the web.",
+        "PRC shows the screen of Cisco IP phones and presses their keys, from the web.",
         "Not a Cisco product. The Cisco images come from the CUCM publisher.",
-        "For information about Cisco PRC please see its Online Help."]
+        "For information about PRC please see its Online Help."]
     assert [(a.attrs["href"], a.attrs["target"]) for a in page.root.first("main").all("a", href=True)] == [
         (f"{BASE}/help/", "HelpSystem")]
     login(client, previous_login=("2026-11-20T08:00:00+00:00", "192.0.2.7"))
@@ -118,13 +118,13 @@ def test_contents_lists_every_topic_by_menu_in_its_own_window(web):  # noqa: F81
     login(client)
     assert client.get("/ui/help").headers["location"] == f"{BASE}/help/"
     page = show(client, "/help/")
-    assert page.status_code == 200 and page.tab == "Contents - Cisco PRC Administration Online Help"
-    assert page.root.first("h1").text == "Cisco PRC Administration Online Help"
+    assert page.status_code == 200 and page.tab == "Contents - PRC Administration Online Help"
+    assert page.root.first("h1").text == "PRC Administration Online Help"
     assert page.menus == {} and page.root.all("script") == []  # a window of its own
     # CUCM's order: About this Guide, the overview, then one part per menu; and what to do when something is wrong.
     assert [(s.title, [t.id for t in s.topics]) for s in AdminViews.help.sections] == [
         ("About this Guide", ["about-guide"]),
-        ("Cisco PRC Administration Overview", ["overview", "login", "about"]),
+        ("PRC Administration Overview", ["overview", "login", "about"]),
         ("System Menu", ["settings-pages", "remote-settings"]),
         ("Device Menu", ["phones", "remote-control"]),
         ("Troubleshooting", ["troubleshooting"])]
@@ -139,13 +139,13 @@ def test_each_topic_has_its_page_with_the_contents_on_its_left(web, topic):  # n
     login(client)
     page = show(client, f"/help/{topic}")
     assert page.status_code == 200
-    assert page.tab == f"{TOPICS[topic].title} - Cisco PRC Administration Online Help"
+    assert page.tab == f"{TOPICS[topic].title} - PRC Administration Online Help"
     assert [a.attrs["href"] for a in page.root.all("a", aria_current="page")] == [f"{BASE}/help/{topic}"]
     main = page.root.first("main", class_="help-topic")
     assert [h.text for h in main.all("h2")] == [TOPICS[topic].title]
     for linked in (a.attrs["href"] for a in main.all("a", href=True)):
-        ours, theirs = linked.removeprefix(f"{BASE}/help/"), linked.removeprefix("https://testserver/cisco-apps/help/")
-        # A topic links only to topics that exist, and to those of cisco-apps' help.
+        ours, theirs = linked.removeprefix(f"{BASE}/help/"), linked.removeprefix("https://testserver/voice-apps/help/")
+        # A topic links only to topics that exist, and to those of voice-apps' help.
         assert ours in TOPICS or theirs in ("login", "administrators", "cucm-settings"), (topic, linked)
 
 
@@ -180,17 +180,17 @@ def test_the_topics_name_the_buttons_and_the_sentences_of_the_pages(web):  # noq
         assert gone not in trouble, gone
 
 
-def test_the_topics_send_to_cisco_apps_help_for_what_is_shared(web):  # noqa: F811
-    """The login, the administrators, CUCM's connection: described once, in Cisco Apps' own help."""
+def test_the_topics_send_to_voice_apps_help_for_what_is_shared(web):  # noqa: F811
+    """The login, the administrators, CUCM's connection: described once, in Voice Apps' own help."""
     client, *_ = web
     login(client)
     for topic, theirs in (("login", "login"), ("settings-pages", "cucm-settings")):
         links = [a.attrs["href"] for a in show(client, f"/help/{topic}").root.first("main").all("a", href=True)]
-        assert f"https://testserver/cisco-apps/help/{theirs}" in links, topic
+        assert f"https://testserver/voice-apps/help/{theirs}" in links, topic
 
 
 def test_the_login_topic_tells_the_common_logins_own_times(web):  # noqa: F811
-    """The session's times are cisco-apps' (ciscoapps_client.testing answers with them), the box's the library's."""
+    """The session's times are voice-apps' (voiceapps_client.testing answers with them), the box's the library's."""
     client, *_ = web
     login(client)
     main = show(client, "/help/login").root.first("main").text
@@ -202,8 +202,8 @@ def test_the_login_topic_tells_the_common_logins_own_times(web):  # noqa: F811
 @pytest.mark.parametrize("path", [
     "/ui/help/nope", "/ui/help/en", "/ui/help/..%2Fabout.html", "/ui/help/about.html", "/ui/help/%2E%2E",
     "/ui/help/en%2Fabout", "/ui/help/en/about", "/ui/help/en/login", "/ui/help/ABOUT",
-    # templates outside help/ (a phone's page, the library's) and cisco-apps' topics are never topics
-    "/ui/help/help", "/ui/help/phone", "/ui/help/page", "/ui/help/administrators", "/ui/help/ciscoapps%2Fpage",
+    # templates outside help/ (a phone's page, the library's) and voice-apps' topics are never topics
+    "/ui/help/help", "/ui/help/phone", "/ui/help/page", "/ui/help/administrators", "/ui/help/voiceapps%2Fpage",
     "/ui/help/..%2Fphone", "/ui/help/help%2Fabout", "/ui/help/%2E%2E%2Flogin",
 ])
 def test_an_unknown_topic_is_404_never_a_file(web, path):  # noqa: F811
@@ -218,8 +218,8 @@ def test_an_unknown_topic_is_404_never_a_file(web, path):  # noqa: F811
 # ----- “Help > This Page” on every page --------------------------------------------------------
 
 # GET routes that are not pages with the menu bar.
-NOT_PAGES = {"/ui", "/ui/", "/ui/go", "/ui/login", "/ui/session", "/ui/static/ciscoapps.css", "/ui/static/ciscoapps.js",
-             "/ui/static/idle.js", "/ui/static/cisco-prc.css", "/ui/static/remote.js", "/ui/phones/{name}/screen",
+NOT_PAGES = {"/ui", "/ui/", "/ui/go", "/ui/login", "/ui/session", "/ui/static/voiceapps.css", "/ui/static/voiceapps.js",
+             "/ui/static/idle.js", "/ui/static/voice-prc.css", "/ui/static/remote.js", "/ui/phones/{name}/screen",
              "/ui/help", "/ui/help/", "/ui/help/{topic}"}
 
 

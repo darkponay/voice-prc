@@ -10,15 +10,15 @@ import re
 import time
 
 import pytest
-from ciscoapps_client.reading import read
+from voiceapps_client.reading import read
 
-from ciscoprc.cucm import phones, soap
-from ciscoprc.cucm.phones import Inventory, Line, Phone
-from ciscoprc.cucm.risport import Registration
-from ciscoprc.phone.client import PhoneFailed, PhoneRefused
-from ciscoprc.remote import Remote
-from ciscoprc.server import NO_PASSWORD
-from ciscoprc.web import phones as phone_pages
+from voiceprc.cucm import phones, soap
+from voiceprc.cucm.phones import Inventory, Line, Phone
+from voiceprc.cucm.risport import Registration
+from voiceprc.phone.client import PhoneFailed, PhoneRefused
+from voiceprc.remote import Remote
+from voiceprc.server import NO_PASSWORD
+from voiceprc.web import phones as phone_pages
 from tests.test_phones import row
 from tests.test_remote import FakePhones
 from tests.test_web import BASE, LOGIN, ORIGIN, PERSON, csrf_of, login, show, web  # noqa: F401 - web: the fixture
@@ -43,17 +43,17 @@ def site(web, monkeypatch):  # noqa: F811
     client, state, _, admin = web
     # What a page reads again when a phone is not controlled (State.reload_phones).
     state.cucm.thing.axl.answers.update({
-        "FROM applicationuser au": [{"pk": "1", "userid": "cisco-prc-remote"}],
+        "FROM applicationuser au": [{"pk": "1", "userid": "voice-prc-remote"}],
         "FROM applicationuserdevicemap": [{"devicename": name} for name in (CONTROLLED, DOWN, NO_IP)],
         "FROM device d": [row(CONTROLLED, 1, "1001"), row(CONTROLLED, 2, "1002"), row(OTHER, 1, "1003"),
                           row(DOWN, 1, "1004"), {**row(NO_IP, 1, "1005"), "modelname": "Cisco 7841"}]})
     monkeypatch.setattr(phone_pages, "SETTLE_SECONDS", 0)
     state.cfg = dataclasses.replace(state.cfg, phones=dataclasses.replace(state.cfg.phones,
-                                                                          control_user="cisco-prc-remote"))
+                                                                          control_user="voice-prc-remote"))
     state.inventory = Inventory(
         phones={p.key: p for p in (phone(CONTROLLED, "1001", "1002", owner="bjones"), phone(OTHER, "1003"),
                                    phone(DOWN, "1004"), phone(NO_IP, "1005", model="Cisco 7841"))},
-        account="cisco-prc-remote", kind=phones.APPLICATION, controlled=frozenset({CONTROLLED, DOWN, NO_IP}))
+        account="voice-prc-remote", kind=phones.APPLICATION, controlled=frozenset({CONTROLLED, DOWN, NO_IP}))
     now = time.monotonic()
     state.registrations = {reg.name: (reg, now) for reg in (
         registration(CONTROLLED), registration(OTHER, ips=("192.0.2.51",)), registration(DOWN, "UnRegistered", ()),
@@ -102,7 +102,7 @@ def test_the_list_says_why_no_phone_can_be_controlled(site):
     state.inventory = dataclasses.replace(state.inventory, controlled=frozenset({CONTROLLED}))
     state.remote = Remote(None, why=NO_PASSWORD)
     assert "password is not set" in said(show(client, "/phones"))
-    fake.cucm["api_user"] = "cisco-prc-remote"  # cisco-apps' account is given this one meanwhile
+    fake.cucm["api_user"] = "voice-prc-remote"  # voice-apps' account is given this one meanwhile
     fake.version += 1
     asyncio.run(state.take_settings(asyncio.run(state.apps.settings())))
     assert "is also the CUCM account of this server's applications" in said(show(client, "/phones"))
@@ -113,7 +113,7 @@ def test_a_controlled_phone_shows_its_screen_and_its_keys(site):
     page = client.get(f"/ui/phones/{CONTROLLED.lower()}")
     assert page.status_code == 200 and fake.sent == [("screenshot", IP)]
     seen = read(page)
-    assert seen.title == "Phone Remote Control" and seen.status == [("info", "Status: Ready")]
+    assert seen.title == "Remote Control" and seen.status == [("info", "Status: Ready")]
     assert list(seen.groups) == ["Phone Screen", "Keys", "Dial", "Phone Information"]
     picture = seen.root.first("img", id="screen").attrs
     assert re.fullmatch(r"data:image/png;base64,[A-Za-z0-9+/=]+", picture["src"])
@@ -123,7 +123,7 @@ def test_a_controlled_phone_shows_its_screen_and_its_keys(site):
     assert "A call answered, made or ended here is a real call." in seen.groups["Keys"].text
     assert seen.values["Device Name"] == CONTROLLED and seen.values["Owner User ID"] == "bjones"
     assert seen.values["Status"] == "Registered with cucm-sub1" and seen.values["IP Address"] == IP
-    assert seen.values["Remote Control Account"] == f"cisco-prc-remote (controls {CONTROLLED})"
+    assert seen.values["Remote Control Account"] == f"voice-prc-remote (controls {CONTROLLED})"
     # Refresh takes the screen again. The live view needs the script, which shows its button.
     assert seen.toolbar == ["Refresh", "Start Live View"] and seen.bottom == []
     assert "hidden" in seen.root.first("button", id="liveview").attrs
@@ -179,8 +179,8 @@ def test_registrations_too_old_are_not_trusted(site):
 def test_a_phone_not_in_cucm_is_not_found(site):
     client, _, admin, fake = site
     page = show(client, "/phones/SEP0000DEADBEEF")
-    assert page.status_code == 404 and page.title == "Phone Remote Control" and page.toolbar == [] and page.groups == {}
-    assert page.status == [("error", "This phone is not in CUCM (or no longer is), as Cisco PRC last read it.")]
+    assert page.status_code == 404 and page.title == "Remote Control" and page.toolbar == [] and page.groups == {}
+    assert page.status == [("error", "This phone is not in CUCM (or no longer is), as PRC last read it.")]
     assert page.related == [("phones", "Back To Find/List")]
     for name in ("CSFJDUPONT", "9" * 30, "SEP" + "9" * 300, "%00", "%C3%A9"):
         assert client.get(f"/ui/phones/{name}").status_code == 404, name
@@ -190,7 +190,7 @@ def test_a_phone_not_in_cucm_is_not_found(site):
 
 def test_a_key_is_sent_once_logged_and_back_to_the_page(site, caplog):
     client, _, admin, fake = site
-    caplog.set_level(logging.INFO, logger="ciscoprc.remote")
+    caplog.set_level(logging.INFO, logger="voiceprc.remote")
     sent = post(client, admin, f"{CONTROLLED}/key", key="NavSelect")
     assert sent.status_code == 303 and sent.headers["location"] == f"{BASE}/phones/{CONTROLLED}"
     assert fake.sent == [("execute", IP, ("Key:NavSelect",))]
@@ -275,7 +275,7 @@ def test_the_live_view_after_logout_says_where_to_log_in(site):
     assert form.status_code == 303 and form.headers["location"].startswith(LOGIN) and fake.sent == []
 
 
-def test_the_live_view_says_when_cisco_apps_does_not_answer(site):
+def test_the_live_view_says_when_voice_apps_does_not_answer(site):
     """The script goes on showing the page: the login may answer again in a moment."""
     client, _, admin, fake = site
     token = csrf_of(admin)
@@ -296,7 +296,7 @@ def test_the_pages_work_before_the_phones_are_read(site):
         ("warning", "The phones have not been read in CUCM yet: refresh the page in a moment.")]
     page = client.get(f"/ui/phones/{CONTROLLED}")
     assert page.status_code == 303 and page.headers["location"] == f"{BASE}/phones"  # the list says why
-    # A page open since before a restart of Cisco PRC (the session outlives it) says the same, not "not in CUCM".
+    # A page open since before a restart of PRC (the session outlives it) says the same, not "not in CUCM".
     screen = client.get(f"/ui/phones/{CONTROLLED}/screen", headers={"X-CSRF-Token": csrf_of(admin)})
     key = post(client, admin, f"{CONTROLLED}/key", headers=JSON, key="Soft1")
     for answer in (screen, key):
@@ -309,7 +309,7 @@ def test_the_pages_work_before_the_phones_are_read(site):
 def test_the_script_handles_every_answer_of_the_server():
     """static/remote.js: what it reads from the server, and that it sends what the forms send."""
     from importlib import resources
-    script = resources.files("ciscoprc.web").joinpath("static/remote.js").read_text(encoding="utf-8")
+    script = resources.files("voiceprc.web").joinpath("static/remote.js").read_text(encoding="utf-8")
     for needed in ("X-CSRF-Token", "application/json", "visibilitychange", ".login", ".stale", "data-seconds",
                    "liveview"):
         assert needed in script or needed.removeprefix(".") in script, needed
@@ -347,9 +347,9 @@ def test_the_list_says_why_the_phones_were_never_read(site):
         asyncio.run(state._once("phones", 300, fault))
     asyncio.run(state._once("registrations", 60, forbidden))
     text = said(show(client, "/phones"))
-    assert "Reading the phones in CUCM fails (4 tries). CUCM accepts the account cisco-apps-api, but refuses its " \
+    assert "Reading the phones in CUCM fails (4 tries). CUCM accepts the account voice-apps-api, but refuses its " \
            "reading of the phones (no SELECT permission): give it “Standard AXL API Access”" in text
-    assert "Reading in CUCM where the phones are registered fails (1 try). CUCM accepts the account cisco-apps-api" in text
+    assert "Reading in CUCM where the phones are registered fails (1 try). CUCM accepts the account voice-apps-api" in text
     assert "“Standard SERVICEABILITY Read Only”" in text and "refresh the page in a moment" not in text
 
 
@@ -373,11 +373,11 @@ def test_the_call_keys_follow_the_phones_model(site):
     assert "Hold" in other and "FixedFeature1" not in other
 
 
-# ----- CUCM, as cisco-apps gives it ---------------------------------------------------------------
+# ----- CUCM, as voice-apps gives it ---------------------------------------------------------------
 
 
 def take(state):
-    """What the service does when cisco-apps' settings changed."""
+    """What the service does when voice-apps' settings changed."""
     async def go():
         await state.take_settings(await state.apps.settings())
 
@@ -391,7 +391,7 @@ def test_every_page_says_when_cucm_is_not_set_up(site):
     for path in ("/phones", "/about", "/settings/remote"):
         page = show(client, path)
         assert page.status_code == 200, path
-        assert "CUCM is not set up yet: set it up on Cisco Apps Administration" in said(page), path
+        assert "CUCM is not set up yet: set it up on Voice Apps Administration" in said(page), path
     text = show(client, "/phones").root.text
     assert "refresh the page in a moment" not in text and CONTROLLED not in text
     # The phones' own pages lead back to the list, which says why; no key goes out.
@@ -402,7 +402,7 @@ def test_every_page_says_when_cucm_is_not_set_up(site):
 
 
 def test_while_cucm_refuses_the_password_the_phones_stay_and_the_pages_say_when_it_is_tried_again(site):
-    """The screens and keys do not need cisco-apps' account: they go on with the phones as last read."""
+    """The screens and keys do not need voice-apps' account: they go on with the phones as last read."""
     client, state, admin, fake = site
     guard = state.cucm.thing.guard
     guard.refused, guard._refused_at = "HTTP 401", guard._clock()
@@ -414,8 +414,8 @@ def test_while_cucm_refuses_the_password_the_phones_stay_and_the_pages_say_when_
     page = show(client, "/phones")
     text = said(page)
     assert page.status_code == 200 and page.rows[0][0] == CONTROLLED
-    assert "CUCM refuses the password of the account cisco-apps-api (locked?)" in text
-    assert re.search(r"will try again at \d\d:\d\d\. If it changed in CUCM, save the new one on Cisco Apps Admin", text)
+    assert "CUCM refuses the password of the account voice-apps-api (locked?)" in text
+    assert re.search(r"will try again at \d\d:\d\d\. If it changed in CUCM, save the new one on Voice Apps Admin", text)
     assert text.count("CUCM refuses the") == 1  # said once, not for each job too
     assert client.get(f"/ui/phones/{CONTROLLED}").status_code == 200
     assert post(client, admin, f"{CONTROLLED}/key", headers=JSON, key="Soft1").status_code == 200

@@ -1,5 +1,5 @@
 """CUCM for the tests: what it answers through AXL and RisPort70 (cucm.clients.CucmClients, without a network), and
-Cisco PRC's state when cisco-apps has already given its settings."""
+PRC's state when voice-apps has already given its settings."""
 
 from __future__ import annotations
 
@@ -7,18 +7,18 @@ import asyncio
 import dataclasses
 from pathlib import Path
 
-from ciscoapps_client.testing import FakeCiscoApps
+from voiceapps_client.testing import FakeVoiceApps
 
-from ciscoprc import config
-from ciscoprc.cucm.risport import Selection
-from ciscoprc.server import State
-from ciscoprc.store import Store
+from voiceprc import config
+from voiceprc.cucm.risport import Selection
+from voiceprc.server import State
+from voiceprc.store import Store
 
 EXAMPLE = Path(__file__).resolve().parents[1] / "config.example.toml"
 SITE = "https://testserver"
 BASE = f"{SITE}/ui"
-API_USER, API_PASSWORD = "cisco-apps-api", "Axl-Pa55word!"  # FakeCiscoApps' (password=True)
-CONTROL_USER, CONTROL_PASSWORD = "cisco-prc-remote", "Remote-Secret-42!"
+API_USER, API_PASSWORD = "voice-apps-api", "Axl-Pa55word!"  # FakeVoiceApps' (password=True)
+CONTROL_USER, CONTROL_PASSWORD = "voice-prc-remote", "Remote-Secret-42!"
 
 
 class Axl:
@@ -105,15 +105,15 @@ class FakeClients:
 
 
 def settings_of(fake):
-    """cisco-apps' settings now, as Cisco PRC gets them."""
+    """voice-apps' settings now, as PRC gets them."""
     return asyncio.run(fake.client().settings())
 
 
 def make_state(tmp_path, *, socket=True, fake=None, cucm=None, told=True, settings=None, password=None, **more):
-    """Cisco PRC's state, from the example file: its database in `tmp_path`, listening on the socket (Apache's way in) or
-    on TCP; its config page at BASE. `told`: cisco-apps' settings are known, as after a first run. `settings` and
+    """PRC's state, from the example file: its database in `tmp_path`, listening on the socket (Apache's way in) or
+    on TCP; its config page at BASE. `told`: voice-apps' settings are known, as after a first run. `settings` and
     `password`: what the config page saved, and the remote control account's password. (`cucm`: a FakeCucm.)"""
-    fake = fake or FakeCiscoApps("cisco-prc", password=True)
+    fake = fake or FakeVoiceApps("voice-prc", password=True)
     store = Store(tmp_path / "db")
     if told:
         store.keep_shared_settings(settings_of(fake).dump())
@@ -121,5 +121,5 @@ def make_state(tmp_path, *, socket=True, fake=None, cucm=None, told=True, settin
         store.set_settings(settings or {}, by="axluser", secrets={"remote_password": password} if password else None)
     cfg = config.load(EXAMPLE, settings)
     cfg = dataclasses.replace(cfg, web=dataclasses.replace(
-        cfg.web, listen_socket="/run/cisco-prc/http.sock" if socket else "", admin_base_url=BASE))
+        cfg.web, listen_socket="/run/voice-prc/http.sock" if socket else "", admin_base_url=BASE))
     return State(cfg, store=store, apps=fake.client(), clients=cucm or FakeCucm(), **more)

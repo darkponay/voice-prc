@@ -1,5 +1,5 @@
 """Settings set on the config page (kept in the database; config.toml holds only the bootstrap ones), and the service's
-jobs: a refused password, CUCM not set up, a failure that lasts. (cisco-apps' settings: test_shared_settings.py.)"""
+jobs: a refused password, CUCM not set up, a failure that lasts. (voice-apps' settings: test_shared_settings.py.)"""
 
 from __future__ import annotations
 
@@ -8,13 +8,13 @@ import logging
 
 import pytest
 
-from ciscoprc import cli
-from ciscoprc import config as config_mod
-from ciscoprc.config import BOOTSTRAP, PAGE_SETTINGS, ConfigError
-from ciscoprc.cucm import soap
-from ciscoprc.cucm.clients import CucmNotSet
-from ciscoprc.server import LOG_REPEAT_SECONDS
-from ciscoprc.store import Store, StoreError
+from voiceprc import cli
+from voiceprc import config as config_mod
+from voiceprc.config import BOOTSTRAP, PAGE_SETTINGS, ConfigError
+from voiceprc.cucm import soap
+from voiceprc.cucm.clients import CucmNotSet
+from voiceprc.server import LOG_REPEAT_SECONDS
+from voiceprc.store import Store, StoreError
 from tests.fakecucm import EXAMPLE, make_state
 from tests.test_cli import config_file
 
@@ -38,11 +38,11 @@ def test_settings_come_from_the_database_and_say_where_they_come_from(tmp_path):
 
 
 def test_the_store_keeps_settings_and_secrets_together(tmp_path):
-    store = Store(tmp_path / "cisco-prc.db")
+    store = Store(tmp_path / "voice-prc.db")
     try:
-        store.set_settings({"phones.control_user": "cisco-prc-remote", "phones.live_view_seconds": 5}, by="bjones",
+        store.set_settings({"phones.control_user": "voice-prc-remote", "phones.live_view_seconds": 5}, by="bjones",
                            secrets={"remote_password": "pw"})
-        assert store.settings() == {"phones.control_user": "cisco-prc-remote", "phones.live_view_seconds": 5}
+        assert store.settings() == {"phones.control_user": "voice-prc-remote", "phones.live_view_seconds": 5}
         assert store.secret("remote_password") == "pw" and store.setting_info()["phones.control_user"][1] == "bjones"
         store.set_settings({"phones.control_user": None})  # back to the default
         assert "phones.control_user" not in store.settings()
@@ -55,7 +55,7 @@ def test_the_store_keeps_settings_and_secrets_together(tmp_path):
 def test_the_effective_configuration_reads_the_database(tmp_path):
     path = config_file(tmp_path)
     assert cli.effective_config(path).phones.live_view_seconds == 3  # no database yet: the defaults
-    store = Store(tmp_path / "cisco-prc.db")
+    store = Store(tmp_path / "voice-prc.db")
     store.set_settings({"phones.live_view_seconds": 5})
     store.close()
     cfg = cli.effective_config(path)
@@ -115,7 +115,7 @@ def run_job(state, outcomes, *, seconds=0.01, during=None):
 
 
 def messages(caplog, level=None):
-    return [r.getMessage() for r in caplog.records if r.name == "ciscoprc.server" and (level is None or r.levelno == level)]
+    return [r.getMessage() for r in caplog.records if r.name == "voiceprc.server" and (level is None or r.levelno == level)]
 
 
 def test_a_job_waits_while_cucm_is_not_set_up_and_says_so_once_per_reason(state, caplog):
@@ -124,7 +124,7 @@ def test_a_job_waits_while_cucm_is_not_set_up_and_says_so_once_per_reason(state,
     def during(state, i):
         seen[i] = dict(state.jobs.get("phones", {}))
 
-    caplog.set_level(logging.INFO, logger="ciscoprc.server")
+    caplog.set_level(logging.INFO, logger="voiceprc.server")
     waits = run_job(state, [CucmNotSet("CUCM is not set up yet"), CucmNotSet("CUCM is not set up yet"),
                             CucmNotSet("no CUCM account"), None], during=during)
     assert waits[:3] == [None, None, None]  # until the settings change: nothing to try again before
@@ -142,7 +142,7 @@ def test_a_failing_job_is_logged_when_it_fails_when_the_failure_changes_and_then
             key, at = state._failing["phones"]
             state._failing["phones"] = (key, at - LOG_REPEAT_SECONDS - 1)
 
-    caplog.set_level(logging.INFO, logger="ciscoprc.server")
+    caplog.set_level(logging.INFO, logger="voiceprc.server")
     outcomes = [soap.CucmRateLimited(f"throttled, retry in {n}.{n} s") for n in range(3)]  # texts that change
     outcomes += [ValueError("bad answer"), ValueError("bad answer again"), ValueError("bad answer still")]
     assert run_job(state, outcomes, during=during, seconds=300) == [30] * 6  # sooner than every 5 minutes

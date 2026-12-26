@@ -66,8 +66,8 @@ class ConfigError(Exception):
 @dataclass(frozen=True)
 class PhonesConfig:
     # The CUCM account the phones check before they obey Cisco PRC (their screenshot and their keys):
-    # an application user or an end user whose Controlled Devices are the phones to control (see the
-    # README, "CUCM setup"). Empty: remote control is off (the list of phones still works).
+    # an application user or an end user whose Controlled Devices are the phones to control
+    # (docs/setup.md, "CUCM setup"). Empty: remote control is off (the list of phones still works).
     control_user: str = ""
     # The live view of a phone's screen: one screenshot every this many seconds.
     live_view_seconds: int = 3

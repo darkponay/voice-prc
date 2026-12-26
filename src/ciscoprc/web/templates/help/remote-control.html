@@ -44,9 +44,10 @@ dashes and brackets are dropped. With JavaScript, the number stays in the field 
     it does not answer CGI/Screenshot or CGI/Execute.</dd>
   <dt>A phone refused the remote control account</dt>
   <dd>The phone's CUCM refused the account's password (changed, expired, or the account is locked). So that CUCM
-    does not lock it, Cisco PRC then sends nothing to any phone for 35 minutes, longer than CUCM's lockout, and
-    then tries once. If the password changed, save the new one on Remote Control Settings: Cisco PRC
-    uses it at once.</dd>
+    does not lock it, Cisco PRC then sends nothing to any phone for 35 minutes, longer than CUCM's lockout (30 minutes
+    with its Default Credential Policy), and then tries once. If the password changed, save the new one on Remote
+    Control Settings: Cisco PRC uses it at once. After 2 refusals in a row, it also waits 30 minutes before it takes
+    a new password.</dd>
 </dl>
 <p>Each key pressed and each number dialed is logged with your user ID and the phone's device name and address
 (<code>journalctl -u cisco-prc</code>).</p>
@@ -55,4 +56,5 @@ dashes and brackets are dropped. With JavaScript, the number stays in the field 
 <ul>
   <li><a href="{{ help_url }}/phones">Find and List Phones</a></li>
   <li><a href="{{ help_url }}/remote-settings">Remote Control Settings</a></li>
+  <li><a href="{{ help_url }}/troubleshooting">Troubleshooting</a></li>
 </ul>

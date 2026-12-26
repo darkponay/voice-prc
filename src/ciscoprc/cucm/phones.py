@@ -253,8 +253,8 @@ def account_problem(inventory: Inventory) -> str | None:
     """Why the remote control account controls no phone at all (the pages' text), or None."""
     user = inventory.account
     if inventory.kind == NO_ACCOUNT:
-        return ("No remote control account is set: set one on System > Remote Control Settings (see the README, "
-                "“CUCM setup”).")
+        return ("No remote control account is set: set one on System > Remote Control Settings (see the "
+                "documentation, “CUCM setup”).")
     if inventory.kind == NOT_READ:
         return f"Cisco PRC is reading in CUCM which phones the remote control account {user} controls: refresh the " \
                "page in a moment."
@@ -268,5 +268,5 @@ def account_problem(inventory: Inventory) -> str | None:
         return f"The remote control account {user} is an inactive end user in CUCM (gone from LDAP?)."
     if not inventory.controlled:
         return f"The remote control account {user} controls no phone in CUCM: add the phones to its Controlled " \
-               "Devices (see the README, “CUCM setup”)."
+               "Devices (see the documentation, “CUCM setup”)."
     return None

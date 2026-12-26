@@ -13,8 +13,8 @@
 
 <h3>Settings that are not here</h3>
 <ul>
-  <li>The connection to CUCM, the administrators and the time zone are the same for every application of this server. They
-    are set once, on <b>Cisco Apps Administration</b>: choose it in Navigation, then Go (see its
+  <li>The connection to CUCM, the administrators and the time zone are the same for every application of this server.
+    They are set once, on <b>Cisco Apps Administration</b>: choose it in Navigation, then Go (see its
     <a href="{{ apps_help }}/cucm-settings">CUCM Settings</a> and
     <a href="{{ apps_help }}/administrators">Administrators</a>). Cisco PRC takes a change within 30 seconds, without
     a restart.</li>
@@ -23,24 +23,25 @@
 </ul>
 
 <h3>The CUCM account</h3>
-<p>Cisco PRC reads the phones with the CUCM account set on Cisco Apps Administration. Besides what the other applications
-need, that account must have these roles in CUCM:</p>
+<p>Cisco PRC reads the phones with the CUCM account set on Cisco Apps Administration. Besides what the other
+applications need, that account must have these roles in CUCM:</p>
 <ul>
-  <li>"Standard AXL API Users" and "Standard AXL Read Only API Access" (or "Standard AXL API Access"): the phones, and what
-    the remote control account controls;</li>
+  <li>"Standard AXL API Users" and "Standard AXL API Access": the phones, and what the remote control account controls.
+    "Standard AXL Read Only API Access" can take the place of the second one, unless CUCM then refuses the reading;</li>
   <li>"Standard CCM Admin Users" and "Standard SERVICEABILITY Read Only": where each phone is registered (RisPort70).</li>
 </ul>
 <p>When one is missing, Device > <a href="{{ help_url }}/phones">Phone</a> says which.</p>
 
 <h3>When CUCM refuses the account's password</h3>
 <p>If the account is locked or its password changed in CUCM, Cisco PRC stops reading CUCM, says on every page when it
-will try again, and tries once every 35 minutes, longer than CUCM's lockout. The phones already read stay on the pages.
-Their screens and keys still work for 15 minutes, then stop until CUCM accepts the account again: Cisco PRC reads the
-phones' addresses with that account. After a password change, save the new password on Cisco Apps Administration: Cisco
-PRC then uses it at once.</p>
+will try again, and tries once every 35 minutes, longer than CUCM's lockout (30 minutes with its Default Credential
+Policy). The phones already read stay on the pages. Their screens and keys still work for 15 minutes, then stop until
+CUCM accepts the account again: Cisco PRC reads the phones' addresses with that account. After a password change, save
+the new password on Cisco Apps Administration: Cisco PRC then uses it within 30 seconds.</p>
 
 <h3>Related Topics</h3>
 <ul>
   <li><a href="{{ help_url }}/remote-settings">Remote Control Settings</a></li>
   <li><a href="{{ help_url }}/login">Login and Sessions</a></li>
+  <li><a href="{{ help_url }}/troubleshooting">Troubleshooting</a></li>
 </ul>

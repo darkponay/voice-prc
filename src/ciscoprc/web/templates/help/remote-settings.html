@@ -41,12 +41,14 @@ Create, in Cisco Unified CM Administration, a dedicated account for Cisco PRC:</
 </dl>
 <p>CUCM counts a wrong password as a failed logon of the account. Cisco PRC counts the refusals of the account
 together, whatever sent the password (this test, the phones, the command line), and keeps the count across
-restarts: after 2 refusals in a row, it sends nothing with the account until 30 minutes pass without one, so that
-it never locks the account by itself (3 failed logons by default in CUCM's Credential Policy). An accepted test
-ends the count, as in CUCM, and the pause that follows a phone's refusal.</p>
+restarts: after 2 refusals in a row, it sends nothing with the account until 30 minutes pass without one: neither to the
+phones, nor for a test, nor to save a new password. So it never locks the account by itself: CUCM locks it after 5
+failed logons in 30 minutes with its Default Credential Policy, and after 3 in 15 minutes with its Enhanced Security
+Credential Policy. An accepted test ends the count, as in CUCM, and the pause that follows a phone's refusal.</p>
 
 <h3>Related Topics</h3>
 <ul>
   <li><a href="{{ help_url }}/remote-control">Phone Remote Control</a></li>
   <li><a href="{{ help_url }}/settings-pages">Settings of Cisco PRC</a></li>
+  <li><a href="{{ help_url }}/troubleshooting">Troubleshooting</a></li>
 </ul>

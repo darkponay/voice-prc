@@ -8,13 +8,15 @@ Who may control which phone:
   with an IP address (RisPort70). Its address comes only from CUCM.
 
 The remote control account's password (the phones check it with CUCM) counts toward the
-account's lockout each time CUCM refuses it. CUCM's Default Credential Policy locks an account
-after 3 failed logons. Cisco PRC causes at most LIMIT (2) of them in a streak (refusals add up
-until QUIET_SECONDS pass without one), whatever sends the password: the phones, or "Test
-Account" on System > Remote Control Settings, or "cisco-prc screenshot". One count per account
-(FailureBook), kept in the database: neither a restart nor a new password resets it (only CUCM accepting
-the account, or the end of the streak), and the service and the
-command line read each other's refusals (at most SYNC_SECONDS late):
+account's lockout each time CUCM refuses it. CUCM locks an account after 5 failed logons in 30
+minutes, for 30 minutes, with its Default Credential Policy, and after 3 in 15 minutes, until an
+administrator unlocks it, with its Enhanced Security Credential Policy. Cisco PRC causes at most
+LIMIT (2) of them in a streak, a margin under both (refusals add up until QUIET_SECONDS pass
+without one), whatever sends the password: the phones, or "Test Account" on System > Remote
+Control Settings, or "cisco-prc screenshot". One count per account (FailureBook), kept in the
+database: neither a restart nor a new password resets it (only CUCM accepting the account, or the
+end of the streak), and the service and the command line read each other's refusals (at most
+SYNC_SECONDS late):
 - while the count is LIMIT, nothing is sent, neither to a phone nor to CUCM's authentication
   service, until the streak ends;
 - requests to the phones go one at a time until a phone has accepted the account (at the
@@ -56,7 +58,7 @@ if TYPE_CHECKING:
 log = logging.getLogger(__name__)
 
 REUSE_SECONDS = 1.0
-LIMIT = 2  # refusals of the remote control account in a streak: fewer than CUCM's 3 failed logons
+LIMIT = 2  # refusals of the remote control account in a streak: under CUCM's 5 failed logons (Enhanced Security: 3)
 QUIET_SECONDS = 30 * 60  # a streak ends after this without a refusal (CUCM: "Reset Failed Logon Attempts Every")
 MAX_PARALLEL = 2  # requests to the phones at once, once a phone accepted the account (never above LIMIT)
 WAIT_SECONDS = 10.0  # a request waits at most this for its turn, then is refused with nothing sent

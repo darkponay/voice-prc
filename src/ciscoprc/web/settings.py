@@ -110,7 +110,7 @@ REMOTE_ERROR = ("CUCM's authentication service did not say whether {user} may co
 REMOTE_NO_SERVICE = ("Cisco PRC cannot ask CUCM's authentication service ({reason}): it checks the account as the "
                      "phones do (https://{host}:8443/ccmcip/authenticate.jsp).")
 REMOTE_GROUPS = ("Warning: the remote control account {user} belongs to {groups}. The phones receive its password in "
-                 "clear: an account with no roles is safer (see the README).")
+                 "clear: an account with no roles is safer (see the documentation, “CUCM setup”).")
 # Under the page's fields: what is tested live, before anything is saved.
 CONNECTION_NOTE = ("A change of the account or of its password is tested in CUCM before being saved, as the phones will "
                    "check it (CUCM's authentication service, with one of the account's Controlled Devices): nothing is "

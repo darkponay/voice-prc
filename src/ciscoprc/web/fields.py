@@ -67,9 +67,9 @@ class Field:
 FIELDS: dict[str, Field] = {f.key: f for f in (
     Field("phones.control_user", "Remote Control Account", "text",
           "The CUCM account (an application user or an end user, with no roles) whose Controlled Devices are the "
-          "phones Cisco PRC may show and control (see the README, “CUCM setup”). The phones receive its password in "
-          "clear: never an administrator's account, nor the CUCM account set on Cisco Apps Administration. Empty: "
-          "remote control is off.",
+          "phones Cisco PRC may show and control (see the documentation, “CUCM setup”). The phones receive its "
+          "password in clear: never an administrator's account, nor the CUCM account set on Cisco Apps Administration. "
+          "Empty: remote control is off.",
           "Type the user ID of a CUCM user ({max_name} characters at most, without quotation marks, backslashes, “:” "
           "or control characters), or nothing.",
           size=30, placeholder="cisco-prc-remote"),

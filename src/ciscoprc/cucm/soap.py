@@ -189,7 +189,8 @@ async def post(client: httpx.AsyncClient, url: str, action: str, body: bytes) ->
     if status == 401:
         raise CucmAuthError("HTTP 401: CUCM refused the API user (wrong password or unknown user)")
     if status == 403:
-        raise CucmForbidden("HTTP 403: CUCM accepted the API user but it lacks a role (see README, CUCM setup)")
+        raise CucmForbidden("HTTP 403: CUCM accepted the API user but it lacks a role (see the documentation, “CUCM "
+                            "setup”)")
     if status == 404:
         raise CucmSessionExpired("HTTP 404 from CUCM")
     if status == 503:

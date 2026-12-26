@@ -14,8 +14,8 @@ the phone. CUCM counts a wrong password as a failed logon of that account (remot
 sure that Cisco PRC alone can never lock it).
 
 The phones speak plain HTTP only, so the account's password crosses the network in clear, as
-for every push application (the README says to give that account no role at all). The phone's
-address comes only from CUCM (RisPort70), never from a request, and must be an IP address.
+for every push application: that account gets no role at all (docs/setup.md, "CUCM setup"). The
+phone's address comes only from CUCM (RisPort70), never from a request, and must be an IP address.
 
 Errors (PhoneError) say, in English, what the page and the log say:
 - PhoneUnreachable: no connection, or no answer in time (the password may not have left);

@@ -23,12 +23,12 @@ REFUSED = ("CUCM refuses the account {user} or its password (HTTP 401): it is lo
            f"CUCM. Set it {WHERE}. Until then, Cisco PRC sends it once every 35 minutes at most, so that CUCM does not "
            "lock it.")
 NO_AXL_ROLE = ("CUCM accepts the account {user} and its password, but refuses AXL (HTTP 403): give the account the "
-               "roles “Standard AXL API Users” and “Standard AXL API Access” (see the README, “CUCM setup”).")
+               "roles “Standard AXL API Users” and “Standard AXL API Access” (see the documentation, “CUCM setup”).")
 NO_SQL_ROLE = ("CUCM accepts the account {user}, but refuses its reading of the phones ({reason}): give it “Standard "
-               "AXL API Access” instead of “Standard AXL Read Only API Access” (see the README, “CUCM setup”).")
+               "AXL API Access” instead of “Standard AXL Read Only API Access” (see the documentation, “CUCM setup”).")
 NO_RISPORT_ROLE = ("CUCM accepts the account {user} and its password, but refuses RisPort70 (HTTP 403): give the account "
-                   "the roles “Standard CCM Admin Users” and “Standard SERVICEABILITY Read Only” (see the README, “CUCM "
-                   "setup”).")
+                   "the roles “Standard CCM Admin Users” and “Standard SERVICEABILITY Read Only” (see the "
+                   "documentation, “CUCM setup”).")
 UNTRUSTED = ("The certificate presented by {host} is not recognized ({reason}): set CUCM's certificate, or the one of "
              f"the authority that signed it, {WHERE}.")
 NAME_MISMATCH = ("The certificate of {host} is not issued for this name ({reason}): the CUCM publisher set "

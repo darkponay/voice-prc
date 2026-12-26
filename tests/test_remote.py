@@ -182,8 +182,8 @@ def test_a_phone_error_is_not_a_refusal():
 
 
 def test_requests_go_one_at_a_time_until_the_account_is_accepted_then_two_at_most():
-    """A password changed in CUCM can be refused by at most 2 requests at once: fewer than the 3
-    failed logons that lock a CUCM account by default."""
+    """A password changed in CUCM can be refused by at most 2 requests at once: fewer than the
+    failed logons that lock a CUCM account (5 by default, 3 with the Enhanced Security policy)."""
     remote, phones, _ = make()
 
     async def many(count, first):

@@ -1,0 +1,80 @@
+<h2>Troubleshooting</h2>
+<p>The Status box, at the top of each page, says what is wrong. On the page of a phone, the line under the screen says it
+too. Begin with Device > Phone: it says whether Cisco PRC can read CUCM, and whether the remote control account can be
+used.</p>
+
+<h3>The list of phones</h3>
+<dl>
+  <dt>"CUCM refuses the password of the account ..."</dt>
+  <dd>The CUCM account set on Cisco Apps Administration is locked, or its password changed in CUCM. Unlock it in CUCM,
+    or save its new password on Cisco Apps Administration (<a href="{{ apps_help }}/cucm-settings">CUCM Settings</a>).
+    The page says when Cisco PRC tries again: see <a href="{{ help_url }}/settings-pages">Settings of Cisco
+    PRC</a>.</dd>
+  <dt>"Reading the phones in CUCM fails ..."</dt>
+  <dd>The text that follows says why: a role that the account lacks, a service that is stopped in CUCM, a certificate,
+    or CUCM that does not answer. The roles are in <a href="{{ help_url }}/settings-pages">Settings of Cisco PRC</a>.
+    The list stays as it was last read.</dd>
+  <dt>A phone is missing</dt>
+  <dd>Click Clear Filter. A phone just added to CUCM shows after 5 minutes at most. Jabber and CTI ports are never
+    listed (<a href="{{ help_url }}/phones">Find and List Phones</a>).</dd>
+</dl>
+
+<h3>The screen and the keys</h3>
+<dl>
+  <dt>"The remote control account ... does not control ..."</dt>
+  <dd>Add the phone to the Controlled Devices of the account, in Cisco Unified CM Administration, then open the phone's
+    page again.</dd>
+  <dt>"... is not registered with CUCM"</dt>
+  <dd>It is off, disconnected, or refused by CUCM. Cisco PRC cannot reach it.</dd>
+  <dt>"Cisco PRC does not know where ... is registered yet"</dt>
+  <dd>The phone was not connected since CUCM started, or Cisco PRC has just started: wait a minute. If every phone says
+    so, look at the Status box of Device > Phone.</dd>
+  <dt>"... is Web Access enabled on it in CUCM?"</dt>
+  <dd>The phone's web server is off. In Cisco Unified CM Administration, open the phone, Product Specific Configuration
+    Layout, and set Web Access to Enabled. Then click Save and Apply Config: the phone resets.</dd>
+  <dt>"The phone does not answer on port 80"</dt>
+  <dd>A firewall or the network stands between this server and the phone, or the phone restarts.</dd>
+  <dt>"The phones are busy with other requests"</dt>
+  <dd>Cisco PRC sends at most two requests at once, all phones together. Try again, and stop the live views that nobody
+    watches.</dd>
+  <dt>"URI not found", or a key that does nothing</dt>
+  <dd>This model does not have this key, or its screen does not show this softkey now. Use another key: see
+    <a href="{{ help_url }}/remote-control">Phone Remote Control</a>.</dd>
+</dl>
+
+<h3>The remote control account</h3>
+<dl>
+  <dt>"No remote control account is set"</dt>
+  <dd>Type its user ID and its password on System > <a href="{{ help_url }}/remote-settings">Remote Control
+    Settings</a>, then Save.</dd>
+  <dt>A phone refused the remote control account</dt>
+  <dd>Its password changed in CUCM, or the account is locked. If the password changed, save the new one on Remote
+    Control Settings. If the account was locked, unlock it in CUCM, then click Test Account with the password field
+    empty. Cisco PRC then sends requests to the phones again.</dd>
+  <dt>CUCM refused the remote control account 2 times in a row</dt>
+  <dd>Cisco PRC sends nothing with this account for 30 minutes, not even a test or a new password, so that CUCM does not
+    lock it. The page says how many minutes are left. Check the account and its password in CUCM meanwhile.</dd>
+  <dt>The test succeeds, but every phone refuses the account</dt>
+  <dd>The phones may ask another address than CUCM's publisher. In Cisco Unified CM Administration, check URL
+    Authentication in System > Enterprise Parameters.</dd>
+  <dt>"Nothing was saved."</dt>
+  <dd>The Status box says which value is wrong, or what CUCM answered. The settings in use did not change.</dd>
+</dl>
+
+<h3>The pages</h3>
+<dl>
+  <dt>"The common login of this server does not answer"</dt>
+  <dd>The pages cannot be opened. See <a href="{{ help_url }}/login">Login and Sessions</a>.</dd>
+</dl>
+
+<h3>What needs the server</h3>
+<p>What needs the server itself (its commands, its logs, an installation that fails) is in
+<code>docs/troubleshoot.md</code>, in the repository of Cisco PRC (<code>https://github.com/darkponay/cisco-prc</code>).</p>
+
+<h3>Related Topics</h3>
+<ul>
+  <li><a href="{{ help_url }}/phones">Find and List Phones</a></li>
+  <li><a href="{{ help_url }}/remote-control">Phone Remote Control</a></li>
+  <li><a href="{{ help_url }}/remote-settings">Remote Control Settings</a></li>
+  <li><a href="{{ help_url }}/settings-pages">Settings of Cisco PRC</a></li>
+</ul>

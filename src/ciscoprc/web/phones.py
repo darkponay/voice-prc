@@ -83,8 +83,8 @@ PHONE_FIELDS = {
 NOT_READ = "The phones have not been read in CUCM yet: try again in a moment."
 NOT_IN_CUCM = "This phone is not in CUCM (or no longer is)."
 NOT_CONTROLLED = ("The remote control account {user} does not control {name}: in Cisco Unified CM Administration, add "
-                  "{name} to its Controlled Devices (see the README, “CUCM setup”). Cisco PRC reads them again every "
-                  "5 minutes.")
+                  "{name} to its Controlled Devices (see the documentation, “CUCM setup”). Cisco PRC reads them "
+                  "again every 5 minutes.")
 NOT_REGISTERED = "{name} is not registered with CUCM (RisPort70: {status}): Cisco PRC cannot reach it."
 NO_REGISTRATION = ("Cisco PRC does not know where {name} is registered yet (RisPort70 not read for a while): try "
                    "again in a moment.")

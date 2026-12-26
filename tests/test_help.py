@@ -1,153 +1,75 @@
-"""CUCM's menu bar, header, About page (the page after login) and online help (web/onlinehelp.py):
-Help > Contents, This Page (each page's own topic) and About."""
+"""The About page (the page after login) and the online help: Help > Contents, This Page (each page's own topic) and About."""
 
 from __future__ import annotations
 
 import dataclasses
-import html
 import re
 import time
 from pathlib import Path
 
-import jinja2
 import pytest
+from ciscoapps_client.reading import read
+from ciscoapps_client.testing import IDLE_SECONDS, MAX_SECONDS
+from ciscoapps_client.web import WARNING_SECONDS
 
-from ciscoprc.cucm.phones import Inventory
-from ciscoprc.web import onlinehelp
-from ciscoprc.web.onlinehelp import SECTIONS, TOPICS, long_date
-from tests.test_web import BASE, LOGIN, login, web  # noqa: F401 - pytest fixture
+from ciscoprc.cucm.phones import NO_ACCOUNT, Inventory, Phone
+from ciscoprc.web import settings, views
+from ciscoprc.web.views import AdminViews
+from tests.test_web import BASE, LOGIN, login, show, web  # noqa: F401 - pytest fixture
 
-TEMPLATES = Path(onlinehelp.__file__).parent / "templates"
-HELP = TEMPLATES / "help"
-THIS_PAGE = re.compile(r'<a href="' + re.escape(BASE) + r'/help/([^"]*)" target="HelpSystem" class="help-this-page">')
-
-
-def text(response):
-    return re.sub(r"\s+", " ", html.unescape(response.text))
-
-
-def menu_of(page):
-    return page[page.index('<nav class="menubar"'): page.index("</nav>")]
-
-
-def menus(page):
-    """[(menu title, [(href, item text)])] of the menu bar, in order."""
-    found = []
-    menu = r'class="navbutton"[^>]*>([^<]+)<span class="udm-arrow"></span></span>\s*<ul>(.*?)</ul>'
-    for title, items in re.findall(menu, menu_of(page), flags=re.S):
-        found.append((title, re.findall(r'<a href="([^"]*)"[^>]*>([^<]*)</a>', items)))
-    return found
-
-
-# ----- the menu bar and the header ------------------------------------------------------------
-
-
-def test_the_menus_are_cucms_system_first_help_last_with_nouns(web):  # noqa: F811
-    client, *_ = web
-    login(client)
-    english = client.get("/ui/phones").text
-    assert menus(english) == [
-        ("System", [(f"{BASE}/settings/remote", "Remote Control Settings")]),
-        ("Device", [(f"{BASE}/phones", "Phone")]),
-        ("Help", [(f"{BASE}/help/", "Contents"), (f"{BASE}/help/phones", "This Page"),
-                  (f"{BASE}/about", "About")]),
-    ]
-    menu = menu_of(english)
-    assert menu.count('target="HelpSystem"') == 2  # Contents and This Page open the help's own window
-    assert "/new" not in menu
-
-
-def test_the_header_shows_the_user_then_about_then_logout(web):  # noqa: F811
-    client, *_ = web
-    login(client)
-    page = client.get("/ui/phones").text
-    user = page[page.index('<div class="hdr-user">'):page.index("</header>")]
-    assert user.index("Bob Jones") < user.index(f'<a class="hdr-link" href="{BASE}/about">About</a>') \
-        < user.index("Logout")
-    # As CUCM's header: the logo and the title are not links, the user row is the user alone, and
-    # "Skip to Content" shows in the Navigation row.
-    assert '<div class="hdr-home">' in page and 'class="hdr-home" href' not in page
-    assert user.split("<b>", 1)[1].startswith("Bob Jones</b>\n")  # nothing after the name
-    assert '<a class="hdr-link hdr-skip" href="#navskip">Skip to Content</a>' in page
-    css = client.get("/ui/static/cisco-prc.css").text
-    assert ".hdr-skip:not(:focus)" not in css and "a.hdr-home" not in css
+HELP = Path(views.__file__).parent / "templates" / "help"
+TOPICS = AdminViews.help.topics
 
 
 # ----- About: the page after login --------------------------------------------------------------
 
 
-def home(page: str) -> dict[str, object]:
-    """The parts of the About page CUCM's home page has, in its order."""
-    content = page[page.index('<main id="navskip"'):page.index("</main>")]
-    band = content[content.index('<div class="homeband">'):content.index('<div class="home-login">')]
+def home(page) -> dict[str, object]:
+    """The parts of the About page, as CUCM's home page has them: the band with its facts, the login, what the application
+    is."""
+    content = page.root.first("main")
+    band = content.first("div", class_="homeband")
+    login_line = next(n for n in content.all("div") if n.text.startswith("User "))
     return {
-        "titlebar": re.search(r'<div class="titlebar">(.*?)</div>', page, re.S).group(1),
-        "facts": [f.strip() for f in re.findall(r'<div class="home-(?:product|fact)">(.*?)</div>', band, re.S)],
-        "band": band,
-        "login": re.search(r'<div class="home-login">(.*?)</div>', content, re.S).group(1).strip(),
-        "notice": re.findall(r"<p>(.*?)</p>", content[content.index('<div class="home-notice">'):], re.S),
-        # The band's cells in the grid's order (facts, nothing, picture; then the two stripes), then
-        # what follows it.
-        "order": [content.index(part) for part in ('class="homeband"', 'class="home-facts"', 'class="home-gap"',
-                                                   'class="band-picture"', 'class="band-stripe-a"',
-                                                   'class="band-stripe-b"', 'class="home-login"',
-                                                   'class="home-notice"')],
+        "facts": [band.first(class_="cuesLoginProductName").text, *(n.text for n in band.all(class_="cuesLoginVersionInfo"))],
+        "login": login_line.text,
+        "notice": [p.text for p in content.first("div", class_="home-notice").all("p")],
     }
 
 
 def test_login_lands_on_about_as_cucms_home_page(web, monkeypatch):  # noqa: F811
     client, state, *_ = web
-    monkeypatch.setattr(onlinehelp, "version", lambda: "9.8.7")
-    monkeypatch.setattr(onlinehelp, "system", lambda: "Debian GNU/Linux 13 (trixie)")
-    monkeypatch.setattr(onlinehelp.socket, "gethostname", lambda: "svc1")
-    monkeypatch.setattr(onlinehelp.platform, "python_version", lambda: "3.13.5")
+    monkeypatch.setattr(views, "version", lambda: "9.8.7")
+    monkeypatch.setattr(views, "system", lambda: "Debian GNU/Linux 13 (trixie)")
+    monkeypatch.setattr(views.socket, "gethostname", lambda: "svc1")
+    monkeypatch.setattr(views.platform, "python_version", lambda: "3.13.5")
     # The phones, Cisco PRC's read of CUCM, read 2.5 minutes ago.
     state.inventory = Inventory(loaded_at=time.monotonic() - 150)
     about = login(client)
     assert client.get("/ui/").headers["location"] == f"{BASE}/about"  # Cisco PRC's own address
-    page = text(about)
-    assert about.status_code == 200 and "<title>Cisco Phone Remote Control</title>" in page
+    page = read(about)
+    assert about.status_code == 200 and page.tab == "Cisco Phone Remote Control"
+    # CUCM's title bar, empty; no toolbar, no Related Links, and a Status box only with a message.
+    assert (page.title, page.toolbar, page.bottom, page.related, page.status) == ("", [], [], [], [])
     parts = home(page)
-    assert parts["titlebar"].strip() == ""  # CUCM's title bar, empty
-    assert parts["order"] == sorted(parts["order"])  # the band, its picture, its stripes, the login, the notice
-    assert parts["facts"][:3] == [
+    assert parts["facts"] == [
         "Cisco Phone Remote Control", "System version: 9.8.7",
-        "Installation: Debian GNU/Linux 13 (trixie), Python 3.13.5, server svc1"]
-    assert parts["facts"][3] == "Last Successful CUCM Read: 2 minutes ago"  # CUCM's: its last backup
-    assert len(parts["facts"]) == 4  # no Unity Connection or Stalwart line
-    assert "Unity Connection" not in parts["band"] and "Stalwart" not in parts["band"]
+        "Installation: Debian GNU/Linux 13 (trixie), Python 3.13.5, server svc1",
+        "Last Successful CUCM Read: 2 minutes ago"]  # CUCM's: its last backup
     # CUCM shows the login before this one: there is none yet.
     assert parts["login"] == "User bjones has no earlier login to this server on record."
-    # The same two lines as on cisco-apps' login page (its preset, share/products/cisco-prc.toml).
-    assert parts["notice"][:2] == [
+    # The first two: the same as on cisco-apps' login page (its preset, share/products/cisco-prc.toml).
+    assert parts["notice"] == [
         "Cisco PRC shows the screen of Cisco IP phones and presses their keys, from the web.",
-        "Not a Cisco product. The Cisco images come from the CUCM publisher."]
-    assert parts["notice"][2] == (f'For information about Cisco PRC please see its <a href="{BASE}/help/" '
-                                  'target="HelpSystem">Online Help</a>.')
+        "Not a Cisco product. The Cisco images come from the CUCM publisher.",
+        "For information about Cisco PRC please see its Online Help."]
+    assert [(a.attrs["href"], a.attrs["target"]) for a in page.root.first("main").all("a", href=True)] == [
+        (f"{BASE}/help/", "HelpSystem")]
     login(client, previous_login=("2026-11-20T08:00:00+00:00", "192.0.2.7"))
-    # As CUCM writes it: "User axluser last logged in to this cluster on Tuesday, November 24, 2026 2:10 AM CET, ..."
-    again = home(text(client.get("/ui/about")))
+    # As CUCM writes it: "User axluser last logged in to this cluster on Monday, January 5, 2026 9:10 AM CET, ..."
+    again = home(show(client, "/about"))
     assert re.fullmatch(r"User bjones last logged in to this server on Friday, November 20, 2026 \d{1,2}:00 [AP]M "
                         r"\S+, from 192\.0\.2\.7 using HTTPS", again["login"])
-
-
-def test_a_date_as_cucms_home_page_writes_it():
-    from datetime import datetime
-
-    assert long_date(datetime(2026, 11, 24, 2, 10), "CET") == "Tuesday, November 24, 2026 2:10 AM CET"
-    assert long_date(datetime(2026, 11, 24, 14, 5), "CET").endswith("2:05 PM CET")
-    assert long_date(datetime(2026, 11, 24, 0, 5), "CET").endswith("12:05 AM CET")
-
-
-@pytest.mark.parametrize("seconds, en", [
-    (0, "0 minutes ago"), (59, "0 minutes ago"),
-    (60, "1 minute ago"), (3599, "59 minutes ago"),
-    (3600, "1 hour ago"), (47 * 3600, "47 hours ago"),
-    (48 * 3600, "2 days ago"), (-5, "0 minutes ago"),
-])
-def test_the_last_reads_age_as_cucms_last_backup(seconds, en):
-    assert onlinehelp.age(1000.0, now=1000.0 + seconds) == en
-    assert onlinehelp.age(None) is None
 
 
 def test_about_counts_every_read_of_the_phones(web):  # noqa: F811
@@ -156,30 +78,30 @@ def test_about_counts_every_read_of_the_phones(web):  # noqa: F811
     login(client)
     state.jobs["phones"] = {"error": "timed out", "text": "", "failed_at": time.time()}
     state.inventory = Inventory(loaded_at=time.monotonic() - 10 * 60)
-    facts = home(text(client.get("/ui/about")))["facts"]
-    assert facts[3] == "Last Successful CUCM Read: 10 minutes ago"
+    assert home(show(client, "/about"))["facts"][3] == "Last Successful CUCM Read: 10 minutes ago"
 
 
 def test_about_says_when_cucm_was_not_read_yet_and_why(web):  # noqa: F811
     client, state, *_ = web
     login(client)
-    assert home(text(client.get("/ui/about")))["facts"][3] == "Last Successful CUCM Read: none yet (the service is starting)"
+    assert home(show(client, "/about"))["facts"][3] == "Last Successful CUCM Read: none yet (the service is starting)"
     state.jobs["phones"] = {"error": "timed out", "text": "", "failed_at": time.time()}
-    assert home(text(client.get("/ui/about")))["facts"][3] == \
+    assert home(show(client, "/about"))["facts"][3] == \
         "Last Successful CUCM Read: none yet (the reads fail: see Device > Phone)"
     state.cucm, state.cucm_missing = None, "CUCM is not set up yet."
-    page = text(client.get("/ui/about"))
+    page = show(client, "/about")
     assert home(page)["facts"][3] == "Last Successful CUCM Read: none yet (see Status)"
-    assert "CUCM is not set up yet." in page[page.index('<fieldset class="status">'):]
+    assert ("warning", "CUCM is not set up yet.") in page.status
 
 
 def test_far_dates_never_break_a_page(web):  # noqa: F811
-    _, state, _, admin = web
+    client, state, fake, admin = web
     # East of UTC: 9999-12-31 23:59 UTC is past year 9999 there.
     state.shared = dataclasses.replace(state.shared, timezone="Europe/Paris")
-    never = "9999-12-31T23:59:59+00:00"  # a certificate "valid until" with no end (RFC 5280)
-    assert admin._when(never) == never and admin._long_when(never) == never  # shown as stored, no 500
-    assert admin._when("2026-11-24T01:10:00+00:00") == "2026-11-24 02:10 CET"
+    fake.timezone = "Europe/Paris"
+    never = "9999-12-31T23:59:59+00:00"
+    assert f"on {never}, from" in login(client, previous_login=(never, "192.0.2.7")).text  # shown as stored, no 500
+    assert admin.when("2026-11-24T01:10:00+00:00") == "2026-11-24 02:10 CET"
 
 
 def test_about_needs_a_session(web):  # noqa: F811
@@ -195,58 +117,67 @@ def test_contents_lists_every_topic_by_menu_in_its_own_window(web):  # noqa: F81
     assert client.get("/ui/help/").headers["location"] == LOGIN  # a session, as every page
     login(client)
     assert client.get("/ui/help").headers["location"] == f"{BASE}/help/"
-    response = client.get("/ui/help/")
-    page = text(response)
-    assert response.status_code == 200
-    assert "<title>Contents - Cisco PRC Administration Online Help</title>" in page
-    assert "<h1>Cisco PRC Administration Online Help</h1>" in page
-    assert '<nav class="menubar"' not in page and "<script" not in response.text  # a window of its own
-    toc = page[page.index('<nav class="help-toc"'):page.index("</nav>")]
+    page = show(client, "/help/")
+    assert page.status_code == 200 and page.tab == "Contents - Cisco PRC Administration Online Help"
+    assert page.root.first("h1").text == "Cisco PRC Administration Online Help"
+    assert page.menus == {} and page.root.all("script") == []  # a window of its own
     # CUCM's order: About this Guide, the overview, then one part per menu; and what to do when something is wrong.
-    sections = [s.title for s in SECTIONS]
-    assert sections == ["About this Guide", "Cisco PRC Administration Overview", "System Menu", "Device Menu",
-                        "Troubleshooting"]
-    assert (toc.index("About this Guide") < toc.index("Cisco PRC Administration Overview") < toc.index("System Menu")
-            < toc.index("Device Menu") < toc.index("Troubleshooting"))
-    for topic in TOPICS.values():
-        assert f'<a href="{BASE}/help/{topic.id}">{topic.title}</a>' in page, topic.id
-    assert [t.id for t in SECTIONS[2].topics] == ["settings-pages", "remote-settings"]
-    assert [t.id for t in SECTIONS[3].topics] == ["phones", "remote-control"]
-    assert [t.id for t in SECTIONS[4].topics] == ["troubleshooting"]
+    assert [(s.title, [t.id for t in s.topics]) for s in AdminViews.help.sections] == [
+        ("About this Guide", ["about-guide"]),
+        ("Cisco PRC Administration Overview", ["overview", "login", "about"]),
+        ("System Menu", ["settings-pages", "remote-settings"]),
+        ("Device Menu", ["phones", "remote-control"]),
+        ("Troubleshooting", ["troubleshooting"])]
+    every = [(f"{BASE}/help/{topic.id}", topic.title) for topic in TOPICS.values()]
+    for part in (page.root.first("nav", class_="help-toc").first("ul"), page.root.first("main")):
+        assert [(a.attrs["href"], a.text) for a in part.all("a")] == every
 
 
 @pytest.mark.parametrize("topic", sorted(TOPICS))
 def test_each_topic_has_its_page_with_the_contents_on_its_left(web, topic):  # noqa: F811
     client, *_ = web
     login(client)
-    response = client.get(f"/ui/help/{topic}")
-    page = text(response)
-    assert response.status_code == 200
-    assert f"<title>{TOPICS[topic].title} - Cisco PRC Administration Online Help</title>" in page
-    assert f'<a href="{BASE}/help/{topic}" aria-current="page">' in page
-    main = page[page.index('<main class="help-topic"'):]
-    assert f"<h2>{TOPICS[topic].title}</h2>" in main
-    for linked in re.findall(re.escape(BASE) + r"/help/([^\"#]*)", main):
-        assert linked in TOPICS, (topic, linked)  # a topic links only to topics that exist
+    page = show(client, f"/help/{topic}")
+    assert page.status_code == 200
+    assert page.tab == f"{TOPICS[topic].title} - Cisco PRC Administration Online Help"
+    assert [a.attrs["href"] for a in page.root.all("a", aria_current="page")] == [f"{BASE}/help/{topic}"]
+    main = page.root.first("main", class_="help-topic")
+    assert [h.text for h in main.all("h2")] == [TOPICS[topic].title]
+    for linked in (a.attrs["href"] for a in main.all("a", href=True)):
+        ours, theirs = linked.removeprefix(f"{BASE}/help/"), linked.removeprefix("https://testserver/cisco-apps/help/")
+        # A topic links only to topics that exist, and to those of cisco-apps' help.
+        assert ours in TOPICS or theirs in ("login", "administrators", "cucm-settings"), (topic, linked)
 
 
 def test_every_topic_is_a_template_of_help():
-    """help/<topic>.html, one per topic (English only: no folder per language), and nothing else."""
+    """help/<topic>.html, one per topic (English only: no folder per language), and nothing else. The one page that the
+    library does not draw is a phone's."""
     assert sorted(p.name for p in HELP.iterdir()) == sorted(f"{t}.html" for t in TOPICS)
-    env = jinja2.Environment(loader=jinja2.PackageLoader("ciscoprc.web", "templates"))
-    for topic in TOPICS:
-        assert Path(env.get_template(f"{onlinehelp.HELP_DIR}/{topic}.html").filename) == HELP / f"{topic}.html"
+    assert sorted(p.name for p in HELP.parent.iterdir()) == ["help", "phone.html"]
 
 
-@pytest.mark.parametrize("topic, page", [("about", "about.html")])
-def test_a_topic_named_as_a_page_is_the_topic_never_the_page(web, topic, page):  # noqa: F811
+def test_the_help_describes_each_field_of_the_settings(web):  # noqa: F811
+    """What a field is for is written once, in the field: the page's link opens its place in the help."""
     client, *_ = web
     login(client)
-    response = client.get(f"/ui/help/{topic}")
-    assert response.status_code == 200
-    main = response.text[response.text.index('<main class="help-topic"'):]
-    assert (HELP / f"{topic}.html").read_text(encoding="utf-8").splitlines()[0] in main  # its <h2>
-    assert (TEMPLATES / page).exists() and 'type="password"' not in response.text and "<form" not in main
+    help_page = show(client, "/help/remote-settings").root
+    for f in settings.FIELDS:
+        row = help_page.first("tr", id=f.name)
+        assert row is not None and row.text.startswith(f"{f.label}:"), f.key
+    assert "Default: 3 Minimum: 2 Maximum: 60 Unit: seconds" in help_page.first("tr", id=settings.LIVE.name).text
+    link = show(client, "/settings/remote").link("Live View Refresh")
+    assert link == f"{BASE}/help/remote-settings#{settings.LIVE.name}"
+
+
+def test_the_topics_name_the_buttons_and_the_sentences_of_the_pages(web):  # noqa: F811
+    client, *_ = web
+    login(client)
+    buttons = show(client, "/settings/remote").toolbar
+    main = show(client, "/help/remote-settings").root.first("main")
+    assert buttons == ["Save", "Set to Default", "Test Account"] and [dt.text for dt in main.all("dt")] == buttons
+    trouble = " ".join(p.read_text(encoding="utf-8") for p in (HELP / "troubleshooting.html", HELP / "settings-pages.html"))
+    for gone in ("Revert", "Value:", "Settings saved"):
+        assert gone not in trouble, gone
 
 
 def test_the_topics_send_to_cisco_apps_help_for_what_is_shared(web):  # noqa: F811
@@ -254,15 +185,26 @@ def test_the_topics_send_to_cisco_apps_help_for_what_is_shared(web):  # noqa: F8
     client, *_ = web
     login(client)
     for topic, theirs in (("login", "login"), ("settings-pages", "cucm-settings")):
-        assert f'<a href="https://testserver/cisco-apps/help/{theirs}"' in client.get(f"/ui/help/{topic}").text, topic
+        links = [a.attrs["href"] for a in show(client, f"/help/{topic}").root.first("main").all("a", href=True)]
+        assert f"https://testserver/cisco-apps/help/{theirs}" in links, topic
+
+
+def test_the_login_topic_tells_the_common_logins_own_times(web):  # noqa: F811
+    """The session's times are cisco-apps' (ciscoapps_client.testing answers with them), the box's the library's."""
+    client, *_ = web
+    login(client)
+    main = show(client, "/help/login").root.first("main").text
+    assert (f"after {IDLE_SECONDS // 60} minutes without a request in any application, and after "
+            f"{MAX_SECONDS // 3600} hours in all") in main
+    assert f"a box appears {WARNING_SECONDS // 60} minutes before the end" in main
 
 
 @pytest.mark.parametrize("path", [
     "/ui/help/nope", "/ui/help/en", "/ui/help/..%2Fabout.html", "/ui/help/about.html", "/ui/help/%2E%2E",
     "/ui/help/en%2Fabout", "/ui/help/en/about", "/ui/help/en/login", "/ui/help/ABOUT",
-    # templates outside help/ (pages, the help window itself, an include) are never topics
-    "/ui/help/help", "/ui/help/base", "/ui/help/settings", "/ui/help/notfound", "/ui/help/_fields",
-    "/ui/help/..%2Fbase", "/ui/help/help%2Fabout", "/ui/help/%2E%2E%2Flogin",
+    # templates outside help/ (a phone's page, the library's) and cisco-apps' topics are never topics
+    "/ui/help/help", "/ui/help/phone", "/ui/help/page", "/ui/help/administrators", "/ui/help/ciscoapps%2Fpage",
+    "/ui/help/..%2Fphone", "/ui/help/help%2Fabout", "/ui/help/%2E%2E%2Flogin",
 ])
 def test_an_unknown_topic_is_404_never_a_file(web, path):  # noqa: F811
     client, *_ = web
@@ -270,19 +212,18 @@ def test_an_unknown_topic_is_404_never_a_file(web, path):  # noqa: F811
     response = client.get(path)
     assert response.status_code == 404
     if "/" not in path.removeprefix("/ui/help/").replace("%2F", "/"):  # else no route at all: a plain 404
-        assert "Topic Not Found" in text(response) and "<h2>About Page</h2>" not in response.text
+        assert [h.text for h in read(response).root.first("main").all("h2")] == ["Topic Not Found"]
 
 
 # ----- “Help > This Page” on every page --------------------------------------------------------
 
 # GET routes that are not pages with the menu bar.
-NOT_PAGES = {"/ui", "/ui/", "/ui/go", "/ui/login", "/ui/session", "/ui/static/cisco-prc.css", "/ui/static/idle.js",
-             "/ui/static/remote.js", "/ui/phones/{name}/screen", "/ui/help", "/ui/help/", "/ui/help/{topic}"}
+NOT_PAGES = {"/ui", "/ui/", "/ui/go", "/ui/login", "/ui/session", "/ui/static/ciscoapps.css", "/ui/static/ciscoapps.js",
+             "/ui/static/idle.js", "/ui/static/cisco-prc.css", "/ui/static/remote.js", "/ui/phones/{name}/screen",
+             "/ui/help", "/ui/help/", "/ui/help/{topic}"}
 
 
 def test_every_page_opens_its_own_help_topic(web):  # noqa: F811
-    from ciscoprc.cucm.phones import NO_ACCOUNT, Inventory, Phone
-
     client, state, _, admin = web
     params = {"name": "SEP001122334455"}
     state.inventory = Inventory(phones={"SEP001122334455": Phone("SEP001122334455", "Lobby")}, kind=NO_ACCOUNT)
@@ -294,21 +235,9 @@ def test_every_page_opens_its_own_help_topic(web):  # noqa: F811
         path = re.sub(r"\{(\w+)\}", lambda m: params[m.group(1)], route.path)
         response = client.get(path)
         assert response.status_code in (200, 404), (path, response.status_code)
-        found = THIS_PAGE.search(response.text)
-        assert found, path
-        topic = found.group(1)
+        topic = dict(read(response).menus["Help"])["This Page"].removeprefix(f"{BASE}/help/")
         assert topic in TOPICS, (path, topic)  # the page's own topic, not just the contents
         assert client.get(f"/ui/help/{topic}").status_code == 200, (path, topic)
         seen[route.path] = topic
     assert seen["/ui/about"] == "about" and seen["/ui/settings/remote"] == "remote-settings"
     assert seen["/ui/phones"] == "phones" and seen["/ui/phones/{name}"] in ("remote-control", "phones")
-
-
-def test_a_topic_title_reads_as_its_menu_item(web):  # noqa: F811
-    """The menu says “Remote Control Settings”: so do the help's contents and the topic's title."""
-    client, *_ = web
-    login(client)
-    page = html.unescape(client.get("/ui/help/remote-settings").text)
-    assert "Remote Control Settings" in page.split("</title>")[0]
-    contents = html.unescape(client.get("/ui/help/").text)
-    assert "Remote Control Settings" in contents

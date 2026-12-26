@@ -31,6 +31,7 @@ import httpx
 import pytest
 import uvicorn
 from ciscoapps_client import COOKIE
+from ciscoapps_client.reading import read
 from ciscoapps_client.testing import PUBLISHER, FakeCiscoApps
 from starlette.testclient import TestClient
 
@@ -41,7 +42,6 @@ from ciscoprc.store import Store
 from tests.fakecucm import API_PASSWORD, API_USER, CONTROL_PASSWORD, CONTROL_USER
 from tests.test_remote import SCREEN
 from tests.test_risport import device, response
-from tests.test_settings_web import form_of, words
 
 ROOT = Path(__file__).resolve().parents[1]
 INSTALL = ROOT / "deploy" / "install.sh"
@@ -174,7 +174,7 @@ def test_a_fresh_install_from_the_installers_file_to_a_key_pressed_on_a_phone(tm
         page = client.get(path, **more)
         assert page.status_code == 200, (path, page.status_code)
         seen.append(page.text)
-        return words(page)
+        return read(page).root.text
 
     # ----- 1. the bootstrap file, and no database ----------------------------------------------
     config, database = installers_bootstrap(tmp_path)
@@ -193,7 +193,7 @@ def test_a_fresh_install_from_the_installers_file_to_a_key_pressed_on_a_phone(tm
         assert client.get("/ui/about").headers["location"] == f"{SITE}/?app=cisco-prc"  # the host's login page
         client.cookies.set(COOKIE, fake.log_in("jdupont", "Jeanne Dupont"), domain=HOST, path="/")
         about = shown(client, "/ui/about")
-        assert "Cisco Phone Remote Control" in about and "Jeanne Dupont" in about
+        assert "Cisco Phone Remote Control" in about and "jdupont" in about
         assert "CUCM is not set up yet: set it up on Cisco Apps Administration" in shown(client, "/ui/phones")
         assert lab.asked == []
 
@@ -207,10 +207,11 @@ def test_a_fresh_install_from_the_installers_file_to_a_key_pressed_on_a_phone(tm
         assert {service for service, _ in lab.asked} == {"axl", "ris"}  # nothing to the phone
 
         # ----- 4. the remote control account, the phone's screen, a key ------------------------------
-        page = client.get("/ui/settings/remote")
+        page = read(client.get("/ui/settings/remote"))
         saved = client.post("/ui/settings/remote/save", headers=ORIGIN, data={
-            **form_of(page), "phones-control-user": CONTROL_USER, "password": CONTROL_PASSWORD})
-        assert saved.status_code == 303, words(saved)
+            **dict(page.form()[2]), "phones-control-user": CONTROL_USER, "password": CONTROL_PASSWORD,
+            "password-confirm": CONTROL_PASSWORD, "action": "save"})
+        assert saved.status_code == 303, read(saved).status
         assert lab.asked.count(("authenticate", CONTROL_USER)) == 1
         shown(client, "/ui/settings/remote")
         health(client, lambda h: h["phones controlled"] == 1)

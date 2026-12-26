@@ -1,14 +1,11 @@
 <h2>Settings of Cisco PRC</h2>
 <p>Cisco PRC has one settings page, System > <a href="{{ help_url }}/remote-settings">Remote Control Settings</a>:</p>
 <ul>
-  <li>Under each field, "Value:" says where the value in use comes from: <b>database</b> (set on this page)
-    or <b>default</b> (Cisco PRC's own).</li>
-  <li>Save writes only the fields you changed, after checking them as Cisco PRC checks its configuration when
-    it starts. A value that cannot work is not saved, and the page says why. If another administrator saved
-    the page meanwhile, nothing is saved and the page shows their values.</li>
+  <li>Save checks the values, then writes the ones you changed. A value that cannot work is not saved, and the page says
+    why. If another administrator saved the page meanwhile, nothing is saved and the page shows their values.</li>
   <li>Cisco PRC uses what you save at once, without a restart.</li>
-  <li>Revert to the Default Value, next to a field, removes its database value at the next Save: the field
-    then has its default.</li>
+  <li>The column Suggested Value shows Cisco PRC's own value. Set to Default puts it on the page: click Save to keep
+    it.</li>
 </ul>
 
 <h3>Settings that are not here</h3>

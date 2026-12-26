@@ -28,13 +28,14 @@ On Windows, the same with `.venv\Scripts\` in place of `.venv/bin/`.
 
 ## The code
 
-The pages follow
-[Cisco Apps' rules for pages](https://github.com/darkponay/cisco-apps/blob/main/docs/developers/pages.md), and the
-installation [its contract](https://github.com/darkponay/cisco-apps/blob/main/docs/developers/contract.md). The login,
-the header, the logout and the end of a session are Cisco Apps' library, `ciscoapps_client`.
+Cisco Apps' library, `ciscoapps_client`, draws the pages and does the login, the logout and the end of a session.
+Cisco PRC gives it its fields, columns, buttons and messages. Only the page of a phone has a template, a style sheet
+and a script of its own: the screen and the keys. How to make a page:
+[Cisco Apps' rules for pages](https://github.com/darkponay/cisco-apps/blob/main/docs/developers/pages.md). The
+installation follows [its contract](https://github.com/darkponay/cisco-apps/blob/main/docs/developers/contract.md).
 
-The settings pages and the installer are nearly the same code in Cisco PDM, Cisco UMB, Cisco PRC, Cisco CLM and Cisco
-STM: a correction made in one belongs in the others too.
+The installer is nearly the same code in Cisco PDM, Cisco UMB, Cisco PRC, Cisco CLM and Cisco STM: a correction made in
+one belongs in the others too.
 
 | File in `src/ciscoprc/` | What it does |
 |---|---|
@@ -51,12 +52,11 @@ STM: a correction made in one belongs in the others too.
 | `cucm/explain.py` | what a failed request to CUCM means, for the pages and `cisco-prc check` |
 | `store.py` | the database |
 | `inuse.py` | replaces a client without cutting the requests that use it |
-| `web/views.py` | the site: login, sessions, headers, errors |
-| `web/phones.py`, `web/findlist.py` | the list of the phones, and the page of each one |
-| `web/settings.py`, `web/fields.py` | the settings page, and its fields |
-| `web/onlinehelp.py`, `web/templates/help/` | the About page and the online help, one template per topic |
-| `web/static/remote.js` | the live view, and the keys without loading the page again |
-| `web/theme.py` | the list of CUCM's images that the pages use |
+| `web/views.py` | the application's name, menus and table of contents of the online help, and the About page |
+| `web/phones.py`, `web/templates/phone.html` | the list of the phones, and the page of each one |
+| `web/settings.py` | **System > Remote Control Settings**, with the test of the account |
+| `web/templates/help/` | the online help, one template per topic |
+| `web/static/remote.js`, `web/static/cisco-prc.css` | the live view, the keys without loading the page again, and how the screen and the keys look |
 
 `deploy/` has the installer, the systemd service, the two Apache files and the product file. `config.example.toml` is
 the `config.toml` of a new installation.
@@ -68,8 +68,10 @@ Rules to keep:
 - **The browser gives the name of a phone, never an address.** The address comes from RisPort70.
 - **No password in a page, a log or a message.** The tests look for them.
 - **The database**: add a step at the end of `MIGRATIONS`, in `store.py`. Never change a step that exists.
-- **A new page** needs its topic in the online help, and a sentence in [Use](use.md). A new setting needs its line in
-  [Reference](reference.md#settings).
+- **A new page** needs its topic in the online help, and a sentence in [Use](use.md).
+- **A new setting** is one entry in `PAGE_SETTINGS` (`config.py`), one `Field` in `web/settings.py`, and one line in
+  [Reference](reference.md#settings). What it is for is written once, in the `help` of its `Field`: the online help
+  shows it.
 
 ## Install by hand
 

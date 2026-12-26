@@ -1,20 +1,18 @@
-"""The settings page (System menu): every setting of config.PAGE_SETTINGS, set from the page.
+"""System > Remote Control Settings: every setting of config.PAGE_SETTINGS, and the remote control account's password.
 
-    GET  /ui/settings/remote, POST .../save    “Remote Control Settings” (and the remote control account's
-                                               password, write-only)
+    GET  /ui/settings/remote
+    POST /ui/settings/remote/save    its buttons Save, Set to Default and Test Account
 
 CUCM's settings, the administrators and the time zone are the same for every application of the host: they are set on
 Cisco Apps Administration, not here.
 
-Each field shows its value and where it comes from: “database” (set on this page, kept in the
-database) or “default” (these settings are never read from config.toml). “Save” writes only the
-settings changed on the page (“Revert to the Default Value” unsets one), after checking
-them as Cisco PRC checks its configuration at start, and after testing LIVE the remote control account when it
-or its password changes, as the phones will check it (_remote_check). A page saved over settings another
-admin changed since it was shown is refused (409) with the current values.
+The database keeps only the values that are not the default. “Save” checks them as Cisco PRC checks its configuration at
+start, and tests LIVE the remote control account when it or its password changes, as the phones will check it
+(_remote_check). A page saved over settings that another administrator changed since it was shown is refused (409), with
+the current values.
 
-Saved settings apply at once (server.State.apply_settings), without a restart. The password is never
-shown, logged or put in a page: the page says when and by whom it was set.
+Saved settings apply at once (server.State.apply_settings), without a restart. The password is never shown, logged or put
+in a page: the page says when and by whom it was set.
 """
 
 from __future__ import annotations
@@ -24,26 +22,27 @@ import dataclasses
 import logging
 import math
 import sqlite3
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
+from ciscoapps_client import forms, texts
+from ciscoapps_client.forms import Field, Group, Row
+from ciscoapps_client.pages import SAVE, SET_TO_DEFAULT, Button
 from starlette.requests import Request
 from starlette.responses import Response
+from starlette.routing import Route
 
 from ciscoprc import config as config_mod
-from ciscoprc.config import Config, ConfigError
+from ciscoprc.config import MAX_LIVE_VIEW_SECONDS, MIN_LIVE_VIEW_SECONDS, Config, ConfigError, PhonesConfig
 from ciscoprc.cucm import authurl
 from ciscoprc.cucm.clients import CucmClients, CucmNotSet
 from ciscoprc.cucm.explain import PHONES
-from ciscoprc.cucm.names import valid_password
+from ciscoprc.cucm.names import MAX_NAME, valid_password, valid_userid
 from ciscoprc.cucm.phones import Inventory, account_groups, account_kind, account_problem, controlled_devices
-from ciscoprc.plural import plural
 from ciscoprc.remote import BUSY, LIMIT, RemoteError
 from ciscoprc.server import REMOTE_PASSWORD
 from ciscoprc.store import StoreError
-from ciscoprc.web import fields
-from ciscoprc.web.fields import FIELDS
-from ciscoprc.web.status import UPDATE, succeeded
 
 if TYPE_CHECKING:
     from ciscoapps_client import Session
@@ -52,44 +51,39 @@ if TYPE_CHECKING:
 
 log = logging.getLogger(__name__)
 
+SETTINGS_PATH = "/settings/remote"
+TITLE = "Remote Control Settings"
 SETTINGS_BODY = 32 * 1024
+TEST_ACCOUNT = Button("Test Account", "test", action="test")
 
+USER, LIVE_SECONDS = "phones.control_user", "phones.live_view_seconds"
+DEFAULTS = {USER: PhonesConfig.control_user, LIVE_SECONDS: PhonesConfig.live_view_seconds}
+assert sorted(DEFAULTS) == sorted(config_mod.PAGE_SETTINGS), "the page has every setting"
 
-@dataclass(frozen=True)
-class Page:
-    name: str
-    path: str
-    title: str
-    legend: str
-    keys: tuple[str, ...]
-    password: str = ""  # the secret's name (server.REMOTE_PASSWORD); "" = no password field
-    password_label: str = ""  # e.g. "Remote Control Account Password"
-    account_key: str = ""  # the setting naming the password's account: the password field comes right under it
+# The account has no suggested value: Set to Default leaves it as it is.
+ACCOUNT = Field(USER, "Remote Control Account", size=30, longest=MAX_NAME,
+                note="Use an account with no roles: the phones receive its password in clear.",
+                error="Type the user ID of a CUCM user, without quotation marks, slashes, “:” or control characters.",
+                help="The user ID of that account. Empty: remote control is off (the phones are still listed).")
+PASSWORD = Field("password", "Remote Control Account Password", "password", size=30, longest=200,
+                 help="Its password, typed twice. Leave both fields empty to keep the saved one. A new password is tested in "
+                      "CUCM before it is saved, and it is never shown again. For another account, type its password.")
+LIVE = Field(LIVE_SECONDS, "Live View Refresh", "int", required=True, size=6, low=MIN_LIVE_VIEW_SECONDS,
+             high=MAX_LIVE_VIEW_SECONDS, default=DEFAULTS[LIVE_SECONDS], unit="seconds",
+             help="How often the live view reads a phone's screen again. An older phone takes a few seconds per screenshot: "
+                  "it is never asked for the next one before it has sent the last.")
+FIELDS = (ACCOUNT, PASSWORD, LIVE)
 
-
-PAGES = {p.name: p for p in (
-    Page("remote", "/settings/remote", "Remote Control Settings", "Remote Control",
-         ("phones.control_user", "phones.live_view_seconds"),
-         password=REMOTE_PASSWORD, password_label="Remote Control Account Password",
-         account_key="phones.control_user"),
-)}
-assert sorted(k for p in PAGES.values() for k in p.keys) == sorted(config_mod.PAGE_SETTINGS), "one page per setting"
-PASSWORDS = tuple(p.password for p in PAGES.values() if p.password)  # the pages' secrets
-
-# What the pages say.
-NOTHING_CHANGED = "Nothing changed."  # after CUCM's "Update successful" (web/status.py)
-NOT_SAVED = "Nothing was saved."
-CHANGED_MEANWHILE = ("These settings were changed meanwhile by {by}: nothing was saved. The page shows their "
-                     "current values: make your changes again, then “Save”.")
-SAVED = "Settings saved ({count}): Cisco PRC uses them now."
-PASSWORD_SAVED = "New remote control account password saved (it will never be shown)."
+# What the page says.
+SAVE_FAILED = "Update failed."  # CUCM's, before the reason
+NOT_WRITTEN = "The database could not be written."
 NOT_APPLIED = ("Saved, but Cisco PRC could not take these settings at once ({reason}): restart its service (systemctl "
                "restart cisco-prc) to use them.")
+NO_PASSWORD_YET = "No password is set."
 PASSWORD_AGAIN = ("For another remote control account, type its password: Cisco PRC never sends a saved password for "
                   "another account.")
 PASSWORD_NEEDED = "No password is set for the remote control account: type it."
 PASSWORD_UNUSABLE = "This password contains characters that CUCM does not accept (or it is too long)."
-PASSWORD_NOT_KEPT = "The password typed was not kept (it is never shown again): type it again."
 CHECK_BUSY = "A check with this account is already in progress. Try again in a few seconds."
 CHECK_SLOW = "CUCM is not answering yet: the test goes on. Try again in a moment."
 NO_REMOTE_ACCOUNT = "Type the remote control account first: the password is its own."
@@ -109,12 +103,8 @@ REMOTE_ERROR = ("CUCM's authentication service did not say whether {user} may co
                 "“ERROR”): is {device} a phone of this cluster?")
 REMOTE_NO_SERVICE = ("Cisco PRC cannot ask CUCM's authentication service ({reason}): it checks the account as the "
                      "phones do (https://{host}:8443/ccmcip/authenticate.jsp).")
-REMOTE_GROUPS = ("Warning: the remote control account {user} belongs to {groups}. The phones receive its password in "
-                 "clear: an account with no roles is safer (see the documentation, “CUCM setup”).")
-# Under the page's fields: what is tested live, before anything is saved.
-CONNECTION_NOTE = ("A change of the account or of its password is tested in CUCM before being saved, as the phones will "
-                   "check it (CUCM's authentication service, with one of the account's Controlled Devices): nothing is "
-                   "saved if it does not work. See also Device > Phone (the phones it controls).")
+REMOTE_GROUPS = ("The remote control account {user} belongs to {groups}. The phones receive its password in clear: an "
+                 "account with no roles is safer (see the documentation, “CUCM setup”).")
 
 
 @dataclass
@@ -123,7 +113,7 @@ class CheckResult:
 
     ok: bool
     text: str  # what the page says
-    field: str | None = None  # the setting to correct ("password": the password field)
+    field: str | None = None  # the key of the field to correct
     status: int = 400  # the page's HTTP status, when not ok
     detail: str = ""  # for the log
     refused: bool = False  # CUCM refused the password, or may have: counted (remote.FailureBook)
@@ -136,238 +126,195 @@ class Saved:
     """The settings as saved now."""
 
     cfg: Config  # the bootstrap file, with the database's settings
-    settings: dict[str, Any]  # store.settings()
-    info: dict[str, tuple[str, str | None]]  # store.setting_info()
-    default_cfg: Config | None  # without the database's settings: the defaults (“Revert to the Default Value”)
-    # When and by whom each page's password (PASSWORDS) was set in the database; None: not set.
-    passwords: dict[str, tuple[str, str | None] | None]
-    problem: str | None = None  # why the saved settings could not be read (the running ones are shown)
+    settings: dict[str, Any]  # what the database holds
+    password: tuple[str, str | None] | None  # when and by whom the account's password was set; None: not set
+    problem: str = ""  # why the saved settings could not be read (the running ones are shown)
 
-    def password_info(self, name: str) -> tuple[str, str | None] | None:
-        """When and by whom the secret `name` (Page.password) was set in the database."""
-        return self.passwords.get(name)
+    @property
+    def values(self) -> dict[str, Any]:
+        """Every setting, with the defaults."""
+        return {USER: self.cfg.phones.control_user, LIVE_SECONDS: self.cfg.phones.live_view_seconds}
+
+    @property
+    def digest(self) -> str:
+        return _digest(self.settings, self.password)
+
+
+def _digest(settings: Mapping[str, Any], password: object) -> str:
+    """A page saved over settings (or a password) changed since it was shown is refused."""
+    return forms.digest({key: settings.get(key) for key in DEFAULTS}, password)
+
+
+def _whole(cfg: Config, settings: Mapping[str, Any]) -> Config:
+    """The configuration that the file and these settings give, checked as at start (ConfigError)."""
+    return config_mod.load(cfg.path, {key: value for key, value in settings.items() if value is not None})
 
 
 def load_saved(state: State) -> Saved:
     """The saved settings (in a worker thread: it reads the database and the file)."""
-    store = state.store
-    problem = None
+    store, settings, cfg, problem = state.store, {}, state.cfg, ""
+    password = store.secret_info(REMOTE_PASSWORD)
     try:
         settings = store.settings()
+        cfg = _whole(state.cfg, settings)
     except StoreError as exc:
-        settings, problem = {}, "The database's settings are not readable ({reason}).".format(reason=exc)
-    info = store.setting_info()
-    try:
-        cfg = fields.whole(state.cfg.path, settings)
+        problem = f"The database's settings are not readable ({exc})."
     except ConfigError as exc:
-        cfg = state.cfg
-        problem = ("The saved settings do not give a valid configuration ({reason}): the page shows the ones in "
-                   "service.").format(reason=exc)
-    try:
-        default_cfg = config_mod.load(state.cfg.path)
-    except ConfigError:
-        default_cfg = None
-    passwords = {name: store.secret_info(name) for name in PASSWORDS}
-    return Saved(cfg, settings, info, default_cfg, passwords, problem)
-
-
-def _log_value(key: str, value: Any) -> str:
-    if value is None:
-        return f"{key} back to its default"
-    return f"{key} = {value!r}"
-
-
-def _changed_by(page: Page, saved: Saved) -> str:
-    """Who last set one of the page's settings (or its password): who changed them meanwhile."""
-    changed = [saved.info[k] for k in page.keys if k in saved.info]
-    if page.password and saved.password_info(page.password) is not None:
-        changed.append(saved.password_info(page.password))
-    by = max(changed)[1] if changed else None  # (set_at, set_by): the latest
-    return by or "another admin"
+        problem = f"The saved settings do not give a valid configuration ({exc}): the page shows the ones in service."
+    return Saved(cfg, settings, password, problem)
 
 
 class SettingsPages:
-    """The System menu's settings (a mixin of AdminViews)."""
+    """(a part of AdminViews)"""
 
-    def _page_of(self, request: Request) -> Page:
-        return PAGES[request.url.path.split("/")[3]]
+    def settings_routes(self) -> list[Route]:
+        return [Route(f"/ui{SETTINGS_PATH}", self.settings),
+                Route(f"/ui{SETTINGS_PATH}/save", self.save_settings, methods=["POST"], max_body_size=SETTINGS_BODY)]
 
-    def _digest(self, page: Page, saved: Saved) -> str:
-        return fields.digest(saved.settings, page.keys, saved.password_info(page.password) if page.password else None)
-
-    def _rows(self, page: Page, saved: Saved, values: dict[str, Any] | None, reverts: set[str]) -> list[dict]:
-        rows = []
-        for key in page.keys:
-            spec = FIELDS[key]
-            value = fields.shown(saved.cfg, key) if values is None or key not in values else values[key]
-            default_cfg = saved.default_cfg
-            rows.append({
-                "field": fields.filled(spec),
-                "text": fields.as_text(spec, value),
-                "origin": saved.cfg.origins.get(key, "default"),
-                "info": saved.info.get(key),
-                "default_text": fields.as_text(spec, fields.shown(default_cfg, key)) if default_cfg is not None
-                else None,
-                "revert": key in reverts,
-            })
-        return rows
-
-    def _settings_page(
-        self, session: Session, page: Page, saved: Saved, status: int = 200, *, values: dict[str, Any] | None = None,
-        errors: dict[str, str] | None = None, error: str | None = None, typed: bool = False,
-        reverts: set[str] | None = None, digest: str | None = None,
-    ) -> Response:
-        if saved.problem:
-            session.flash.append(("warning", saved.problem))
-        return self._render(
-            "settings.html",
-            session,
-            status,
-            title=page.title,
-            page=page,
-            pages=PAGES,
-            rows=self._rows(page, saved, values, reverts or set()),
-            errors=errors or {},
-            error=error,
-            typed=typed,
-            typed_note=PASSWORD_NOT_KEPT,
-            password_info=saved.password_info(page.password) if page.password else None,
-            connection_note=CONNECTION_NOTE,
-            digest=digest or self._digest(page, saved),
-        )
-
-    async def settings_view(self, request: Request) -> Response:
+    async def settings(self, request: Request) -> Response:
         session, refused = await self._guard(request, post=False)
         if refused is not None:
             return refused
-        page = self._page_of(request)
-        saved = await asyncio.to_thread(load_saved, self.state)
-        return self._settings_page(session, page, saved)
+        return self._settings_page(session, await asyncio.to_thread(load_saved, self.state))
 
-    async def settings_save(self, request: Request) -> Response:
-        """“Save” (action=save) and “Test Account” (test) of the settings page."""
+    def _settings_page(self, session: Session, saved: Saved, status: int = 200, *, shown: Mapping[str, Any] | None = None,
+                       errors: Mapping[str, str] | None = None, messages: Iterable[tuple[str, str]] = (),
+                       typed: bool = False, digest: str = "") -> Response:
+        """`shown`: what the fields hold instead of the saved values; `errors`: what is wrong with it; `typed`: a password
+        was typed, and this page does not have it; `digest`: of the page that was sent, when it is shown again."""
+        shown, errors = shown or {}, errors or {}
+
+        def row(f: Field) -> Row:
+            return Row(f, shown.get(f.key, forms.as_text(f, saved.values[f.key])), errors.get(f.key, ""))
+
+        when, by = saved.password or ("", None)
+        password = Row(PASSWORD, error=errors.get(PASSWORD.key, ""),
+                       set_info=f"set on {self.when(when)}{f' by {by}' if by else ''}" if when else "",
+                       note=texts.NOT_KEPT if typed else "" if when else NO_PASSWORD_YET)
+        return self.page(
+            "ciscoapps/form.html", session, status, title=TITLE, topic="remote-settings", related=[("phones", "Phones")],
+            buttons=[SAVE, SET_TO_DEFAULT, TEST_ACCOUNT],
+            messages=[*messages, *([("warning", saved.problem)] if saved.problem else [])],
+            groups=[Group("Remote Control Account Information", [row(ACCOUNT), password]),
+                    Group("Live View Information", [row(LIVE)], parameters=True),
+                    *(forms.unusable([ACCOUNT, LIVE], saved.settings, saved.values) if saved.problem else [])],
+            save=f"{SETTINGS_PATH}/save", digest=digest or saved.digest)
+
+    async def save_settings(self, request: Request) -> Response:
+        """The three buttons. Only Save writes; a password is sent to CUCM only when everything else is right."""
         session, refused = await self._guard(request, post=True)
         if refused is not None:
             return refused
-        page = self._page_of(request)
-        form, refused = await self._form(request, session, max_files=0, max_fields=60, back=page.path)
+        form, refused = await self.read_form(request, session, back=SETTINGS_PATH, max_size=SETTINGS_BODY, max_part_size=4096)
         if refused is not None:
             return refused
-        action = "test" if form.get("action") == "test" else "save"
+        action = form.get("action")
         saved = await asyncio.to_thread(load_saved, self.state)
-        typed = str(form.get("password") or "") if page.password else ""
-        reverts = {k for k in form.getlist("revert") if k in page.keys and saved.cfg.origins.get(k) == "database"}
-        if action == "save" and str(form.get("digest") or "") != self._digest(page, saved):
-            log.warning("%s saved “%s” over settings changed meanwhile: refused", session.userid, page.title)
-            return self._settings_page(session, page, saved, 409, error=CHANGED_MEANWHILE.format(
-                by=_changed_by(page, saved)), typed=bool(typed))
+        given = forms.read(FIELDS, form, check=self._why_not)
+        if given.absent:
+            return self.refusal(request, 400, "The form is not complete.")
+        password = str(form.get(PASSWORD.name) or "")
+        digest = str(form.get("digest") or "")
+        testing = action == TEST_ACCOUNT.action
+        if action not in (TEST_ACCOUNT.action, SET_TO_DEFAULT.action) and digest != saved.digest:
+            return self._settings_changed(session, saved, typed=bool(password))
 
-        # What was typed, as it would be stored; the fields the form does not have keep their value.
-        values: dict[str, Any] = {}
-        errors: dict[str, str] = {}
-        for key in page.keys:
-            spec = FIELDS[key]
-            raw = form.get(spec.name)
-            if raw is None or key in reverts:
-                values[key] = fields.shown(saved.cfg, key)
-                continue
-            try:
-                values[key] = fields.parse(spec, str(raw))
-            except fields.FieldProblem as problem:
-                errors[key] = problem.message
-                values[key] = fields.parse_lenient(spec, str(raw))
+        def again(status: int, errors: Mapping[str, str] | None = None, said: str = "", *,
+                  messages: Iterable[tuple[str, str]] = (), shown: Mapping[str, Any] = given.texts) -> Response:
+            """The page as it was typed, without the password. `said`: instead of the mistakes in the Status box."""
+            if errors or said:
+                line = f"{SAVE_FAILED} {said}" if said else forms.refused(errors, FIELDS)
+                messages = [("error", line.removeprefix(f"{SAVE_FAILED} ") if testing else line)]
+            return self._settings_page(session, saved, status, shown=shown, errors=errors, messages=messages,
+                                       typed=bool(password), digest=digest)
 
-        def again(status: int, **context) -> Response:
-            context.setdefault("values", values)
-            context.setdefault("errors", errors)
-            context.setdefault("typed", bool(typed))
-            context.setdefault("reverts", reverts)
-            return self._settings_page(session, page, saved, status, digest=str(form.get("digest") or ""), **context)
-
-        changes = {k: v for k, v in values.items() if k not in reverts and k not in errors
-                   and v != fields.shown(saved.cfg, k)}
-        changes.update({k: None for k in reverts})
-        errors.update(fields.problems({k: v for k, v in changes.items() if v is not None}, self.state.cfg.path))
-        if errors:
-            return again(400, error=fields.refused(len(errors)) + " " + NOT_SAVED)
-        if action == "save" and not changes and not typed:
-            succeeded(session.flash, UPDATE, NOTHING_CHANGED, kind="info")
-            return self._redirect(page.path)
-        merged = {k: v for k, v in {**saved.settings, **changes}.items() if v is not None}
+        if action == SET_TO_DEFAULT.action:  # nothing is saved
+            suggested = {f.key: forms.as_text(f, f.default) for f in FIELDS if f.has_default}
+            return again(200, messages=[("warning", texts.SUGGESTED)], shown={**given.texts, **suggested})
+        if given.errors:
+            return again(400, given.errors)
+        changes = forms.to_write({key: given.values[key] for key in DEFAULTS}, saved.settings, DEFAULTS)
+        if not testing and not changes and not password:
+            session.flash.append(("info", texts.NO_CHANGE))
+            return self._redirect(SETTINGS_PATH)
         try:
-            candidate = fields.whole(self.state.cfg.path, merged)
+            candidate = _whole(self.state.cfg, {**saved.settings, **changes})
         except ConfigError as exc:
-            return again(400, error=f"The complete configuration is refused ({exc}). {NOT_SAVED}")
+            return again(400, said=f"The complete configuration is refused ({exc}).")
 
         user = candidate.phones.control_user
-        if typed or action == "test" or "phones.control_user" in changes:
+        if password or testing or USER in changes:
             if user and user.casefold() == self.state.shared.api_user.casefold():
-                return again(400, errors={"phones.control_user": SAME_ACCOUNT}, error=f"{SAME_ACCOUNT} {NOT_SAVED}")
-            if not user and (typed or action == "test"):
-                return again(400, errors={"phones.control_user": NO_REMOTE_ACCOUNT},
-                             error=f"{NO_REMOTE_ACCOUNT} {NOT_SAVED}")
-        if user and (typed or action == "test" or "phones.control_user" in changes):
-            password = typed
-            if not password:
-                info = saved.password_info(page.password)
-                if info and user.casefold() != saved.cfg.phones.control_user.casefold():
-                    return again(400, errors={"password": PASSWORD_AGAIN}, error=f"{PASSWORD_AGAIN} {NOT_SAVED}")
-                password = await self._stored_password(page) if info else None
-                if not password:
-                    return again(400, errors={"password": PASSWORD_NEEDED}, error=f"{PASSWORD_NEEDED} {NOT_SAVED}")
-            result = await self._remote_check(session, user, password)
-            del password
+                return again(400, {USER: SAME_ACCOUNT})
+            if not user and (password or testing):
+                return again(400, {USER: NO_REMOTE_ACCOUNT})
+        warnings: list[tuple[str, str]] = []
+        if user and (password or testing or USER in changes):
+            sent = password
+            if not sent:
+                if saved.password and user.casefold() != str(saved.settings.get(USER) or "").casefold():
+                    return again(400, {PASSWORD.key: PASSWORD_AGAIN})
+                sent = await self._stored_password() if saved.password else None
+                if not sent:
+                    return again(400, {PASSWORD.key: PASSWORD_NEEDED})
+            result = await self._remote_check(session, user, sent)
+            del sent
             if not result.ok:
-                where = {result.field: result.text} if result.field in (*page.keys, "password") else {}
-                return again(result.status, errors=where, error=f"{result.text} {NOT_SAVED}")
-            session.flash.extend(("warning", note) for note in result.warnings)
-            if action == "test":
-                session.flash.insert(0, ("ok", f"{result.text} {NOT_SAVED}"))
-                return again(200, errors={})
+                return again(result.status, {result.field: result.text} if result.field else None, result.text)
+            warnings = [("warning", warning) for warning in result.warnings]
+            if testing:
+                return again(200, messages=[*warnings, ("info", result.text), ("info", texts.NOTHING_SAVED)])
 
-        secrets = {page.password: typed} if typed else None
-        written = await asyncio.to_thread(self._write_settings, page, str(form.get("digest") or ""), changes, secrets,
-                                          session.userid)
+        written = await asyncio.to_thread(self._write_settings, digest, changes, password, session.userid)
         if written is None:
-            return again(500, error="The settings could not be saved (database)." + " " + NOT_SAVED)
+            return again(500, said=NOT_WRITTEN)
         if not written:
-            fresh = await asyncio.to_thread(load_saved, self.state)
-            return self._settings_page(session, page, fresh, 409, typed=bool(typed),
-                                       error=CHANGED_MEANWHILE.format(by=_changed_by(page, fresh)))
-        log.info("%s saved “%s”: %s", session.userid, page.title,
-                 "; ".join([*(_log_value(k, v) for k, v in changes.items()),
-                            *([f"a new {page.password_label}"] if typed else [])]))
-        if changes:
-            succeeded(session.flash, UPDATE, SAVED.format(count=len(changes)))
-        if typed:
-            succeeded(session.flash, UPDATE, PASSWORD_SAVED)
+            return self._settings_changed(session, await asyncio.to_thread(load_saved, self.state), typed=bool(password))
+        log.info("%s saved “%s”: %s", session.userid, TITLE, "; ".join([
+            *(f"{key} back to its default" if value is None else f"{key} = {value!r}" for key, value in changes.items()),
+            *([f"a new {PASSWORD.label}"] if password else [])]))
+        session.flash += [("info", texts.UPDATED), *warnings]
         try:
             await self.state.apply_settings()
         except (ConfigError, StoreError, sqlite3.Error) as exc:
             log.exception("the settings saved could not be applied")
             session.flash.append(("error", NOT_APPLIED.format(reason=exc)))
-        return self._redirect(page.path)
+        return self._redirect(SETTINGS_PATH)
 
-    def _write_settings(self, page: Page, shown_digest: str, changes: dict[str, Any], secrets: dict | None,
-                        by: str) -> bool | None:
-        """Write, unless the page's settings changed since the check (False), in one worker
-        thread right after reading them again. None: the database refused."""
+    def _settings_changed(self, session: Session, saved: Saved, *, typed: bool) -> Response:
+        """Somebody else saved the settings while the page was open: the page again, with their values. No name is said: a
+        value put back to its default leaves nothing in the database that tells who did it."""
+        log.warning("%s saved “%s” over settings changed meanwhile: refused", session.userid, TITLE)
+        return self._settings_page(session, saved, 409, typed=typed,
+                                   messages=[("error", texts.changed_meanwhile("This configuration"))])
+
+    def _why_not(self, f: Field, value: Any) -> str | None:
+        """What config.py refuses in one setting. (A number has its limits; the password has its own checks.)"""
+        if f is ACCOUNT:
+            try:
+                config_mod.parse({}, self.state.cfg.path, {f.key: value})
+            except ConfigError:
+                return f.error
+            return None if valid_userid(value) else f.error
+        return None
+
+    def _write_settings(self, shown_digest: str, changes: dict[str, Any], password: str, by: str) -> bool | None:
+        """Write, unless the settings changed since the check (False), in one worker thread right after reading them again.
+        None: the database refused."""
         store = self.state.store
         try:
-            current = fields.digest(store.settings(), page.keys,
-                                    store.secret_info(page.password) if page.password else None)
-            if current != shown_digest:
+            if _digest(store.settings(), store.secret_info(REMOTE_PASSWORD)) != shown_digest:
                 return False
-            store.set_settings(changes, by, secrets)
+            store.set_settings(changes, by, {REMOTE_PASSWORD: password} if password else None)
         except (StoreError, sqlite3.Error) as exc:
-            log.error("%s: saving “%s” failed: %s", by, page.title, exc)
+            log.error("%s: saving “%s” failed: %s", by, TITLE, exc)
             return None
         return True
 
-    async def _stored_password(self, page: Page) -> str | None:
-        """The page's saved password (for the account it was saved for), None if none."""
+    async def _stored_password(self) -> str | None:
+        """The saved password (for the account it was saved for), None if none."""
         try:
-            return await asyncio.to_thread(self.state.store.secret, page.password)
+            return await asyncio.to_thread(self.state.store.secret, REMOTE_PASSWORD)
         except sqlite3.Error:  # not readable now: it must be typed
             return None
 
@@ -388,9 +335,9 @@ class SettingsPages:
                         user, who, book.count(user))
             return CheckResult(False, REMOTE_THROTTLED.format(user=user, count=book.count(user),
                                                               minutes=math.ceil(left / 60)),
-                               field="password", status=429)
+                               field=PASSWORD.key, status=429)
         if not valid_password(password):
-            return CheckResult(False, PASSWORD_UNUSABLE, field="password")
+            return CheckResult(False, PASSWORD_UNUSABLE, field=PASSWORD.key)
         flight = user.casefold()
         if flight in self._testing:
             return CheckResult(False, CHECK_BUSY, status=503)
@@ -403,7 +350,7 @@ class SettingsPages:
                     if result.refused:
                         count = await book.refused(user)
                         if result.field == "password":
-                            result.text = result.text.format(count=count, limit=LIMIT)
+                            result.text = result.text.replace("{count}", str(count)).replace("{limit}", str(LIMIT))
                     elif result.authenticated:
                         await book.accepted(user)
                         self.state.remote_accepted(user, password)
@@ -415,13 +362,13 @@ class SettingsPages:
                 else:
                     result = CheckResult(False, REMOTE_THROTTLED.format(
                         user=user, count=book.count(user), minutes=max(1, math.ceil(book.wait(user) / 60))),
-                        field="password", status=429, detail="throttled")
+                        field=PASSWORD.key, status=429, detail="throttled")
             finally:
                 self._testing.discard(flight)
             log.info("remote control account test by %s: account %s: %s", who, user, result.detail)
             return result
 
-        result = await self._bounded(session, work(), busy=None, wait=math.inf)
+        result = await self.bounded(session, work())
         return CheckResult(False, CHECK_SLOW, status=503) if result is None else result
 
     async def _remote_check_now(self, cucm: CucmClients, user: str, password: str) -> CheckResult:
@@ -434,7 +381,7 @@ class SettingsPages:
                                detail=f"axl: {exc}")
         problem = account_problem(Inventory(account=user, kind=kind, controlled=controlled))
         if problem:
-            return CheckResult(False, problem, field="phones.control_user", detail=f"account: {kind}, "
+            return CheckResult(False, problem, field=USER, detail=f"account: {kind}, "
                                f"{len(controlled)} controlled")
         device = sorted(controlled)[0]
         try:
@@ -446,13 +393,13 @@ class SettingsPages:
                 text += " The password may have reached CUCM: this test counts as a refusal."
             return CheckResult(False, text, detail=f"authenticate.jsp: {reason}", refused=exc.delivered)
         if outcome == authurl.INVALID:
-            return CheckResult(False, PASSWORD_UNUSABLE, field="password", detail="unusable (not sent)")
+            return CheckResult(False, PASSWORD_UNUSABLE, field=PASSWORD.key, detail="unusable (not sent)")
         if outcome == authurl.UNAUTHORIZED:
             return CheckResult(False, REMOTE_REFUSED.replace("{user}", user).replace("{device}", device),
-                               field="password", refused=True, detail=f"refused for {device}")
+                               field=PASSWORD.key, refused=True, detail=f"refused for {device}")
         if outcome == authurl.ERROR:
             return CheckResult(False, REMOTE_ERROR.format(user=user, device=device), detail=f"ERROR for {device}")
-        count = plural("{count} device", "{count} devices", len(controlled)).format(count=len(controlled))
+        count = texts.plural("{count} device", "{count} devices", len(controlled)).format(count=len(controlled))
         result = CheckResult(True, REMOTE_OK.format(user=user, device=device, count=count), authenticated=True,
                              detail=f"ok ({kind}, {len(controlled)} controlled, {len(groups)} group(s))")
         if groups:

@@ -22,7 +22,7 @@ from ciscoprc.cucm import soap
 from ciscoprc.cucm.risport import Registration, Selection
 from ciscoprc.phone.client import PhoneRefused
 from ciscoprc.store import Store
-from ciscoprc.web.settings import PAGES
+from ciscoprc.web.settings import DEFAULTS, TITLE
 from tests.fakecucm import Axl, FakeClients, FakeCucm
 from tests.test_phones import row
 from tests.test_remote import FakePhones
@@ -134,13 +134,10 @@ def test_settings_values_never_reach_the_terminal_as_control_characters(tmp_path
     assert not any(c in text for c in "\x1b\x07\x9b") and "\\u001b" in text and "\\x9b" in text
 
 
-def test_the_settings_are_grouped_as_the_config_pages_group_them():
-    """cisco-prc settings and the error texts name the page that sets each setting, as the config page has them
-    (web/settings.py)."""
-    for page in PAGES.values():
-        for key in page.keys:
-            assert cli.setting_menu(key) == f"System > {page.title}", key
-    assert {cli.setting_menu(k) for k in PAGE_SETTINGS} == set(cli.SETTING_MENUS)
+def test_the_settings_name_the_page_that_sets_them():
+    """cisco-prc settings and the error texts name the page that sets each setting (web/settings.py)."""
+    assert set(DEFAULTS) == set(PAGE_SETTINGS)
+    assert {cli.setting_menu(key) for key in DEFAULTS} == {f"System > {TITLE}"} == set(cli.SETTING_MENUS)
 
 
 # ----- cisco-prc check, phones, screenshot -----------------------------------------------------

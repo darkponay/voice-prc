@@ -354,9 +354,6 @@ class State:
             self._set_inventory(replace(inventory, kind=kind, controlled=controlled))
         return kind in (APPLICATION, END) and phone.upper() in controlled
 
-    def registrations_age(self) -> float | None:
-        return None if self.registrations_at is None else time.monotonic() - self.registrations_at
-
     def phones_age(self) -> float | None:
         return None if self.inventory is None else time.monotonic() - self.inventory.loaded_at
 
@@ -488,8 +485,9 @@ def create_app(state: State, *, run_jobs: bool = True, admin: AdminViews | None 
                     await task
             await state.aclose()
 
-    # Starlette's own answers (404, 405, ...) carry the config page's security headers too.
-    errors = {HTTPException: admin.http_error} if admin is not None else None
+    # Starlette's own answers (404, 405, ...), and those to an error of the program: a page of the config page, with its
+    # security headers.
+    errors = {HTTPException: admin.http_error, Exception: admin.server_error} if admin is not None else None
     app = Starlette(routes=[*admin_routes, Route("/health", health)], lifespan=lifespan, exception_handlers=errors)
     # No "add/remove the trailing slash" redirects: behind Apache they would point
     # browsers to the backend's own address (http://cisco-prc/..., Apache's name for it).

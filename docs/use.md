@@ -39,7 +39,8 @@ Two columns say whether you can use a phone:
 | **Remote Control** | Controlled | the remote control account controls the phone: you can see its screen and press its keys |
 | | Not controlled | [let Cisco PRC control it](#let-cisco-prc-control-another-phone) |
 
-Cisco PRC reads the phones every 5 minutes, and their registration every minute. The page says when it last did.
+Cisco PRC reads the phones every 5 minutes, and their registration every minute. The Status box says when the phones
+were last read in CUCM.
 
 ## See the screen of a phone
 
@@ -59,6 +60,8 @@ Cisco PRC reads the phones every 5 minutes, and their registration every minute.
 1. Open the page of the phone, as above.
 2. In **Keys**, click a key. The line under the screen says "“Softkey 1” sent to SEP00AA00000001.", then the screen is
    taken again. Without JavaScript, the Status box says it.
+
+When Cisco PRC cannot reach the phone, its page has no keys, and the Status box says why.
 
 **A key does what a finger does.** A call answered, made or ended here is a real call, on this phone.
 
@@ -99,26 +102,25 @@ A phone that was just added to CUCM is in the list after 5 minutes at most.
 **When its password changes in CUCM**, change it in Cisco PRC right after:
 
 1. Open **System > Remote Control Settings**.
-2. Type the new password in **Remote Control Account Password**, then **Save**. Cisco PRC tests it, and uses it at
-   once.
+2. Type the new password in **Remote Control Account Password**, and again in the field under it, then **Save**. Cisco
+   PRC tests it, and uses it at once.
 
 Do not use the phones' pages between the two: a phone would refuse the old password, and
 [CUCM counts the refusals](reference.md#refused-passwords).
 
-**To take another account**, type its user ID and its password, then **Save**. Cisco PRC never sends a saved password
-for another account.
+**To take another account**, type its user ID and its password (twice), then **Save**. Cisco PRC never sends a saved
+password for another account.
 
 **To turn remote control off**, empty **Remote Control Account**, then **Save**. The phones are still listed.
 
 ## Change the live view
 
 1. Open **System > Remote Control Settings**.
-2. Type a number of seconds in **Live View Refresh (seconds)**, from 2 to 60, then **Save**.
+2. Type a number of seconds in **Live View Refresh**, from 2 to 60, then **Save**.
 
 A phone's page that is already open keeps the old value until you load it again.
 
-Under each field, **Value:** says where the value comes from: "database" (set on this page) or "default" (Cisco PRC's
-own). To go back to the default, check **Revert to the Default Value**, then **Save**.
+The column **Suggested Value** shows Cisco PRC's own value. To go back to it, click **Set to Default**, then **Save**.
 
 ## See who pressed a key
 

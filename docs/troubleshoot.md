@@ -38,6 +38,9 @@ runs.
 
 ## The pages do not open
 
+A refused page has a heading, for example "This page is not available now." Search for the sentence under it, or for
+the heading when there is no sentence.
+
 | What you see | Why | What to do |
 |---|---|---|
 | The browser finds nothing at `https://svc.example.net/` | Apache or the server is stopped | `apache2ctl configtest`, then `systemctl restart apache2` |
@@ -47,9 +50,11 @@ runs.
 | "cisco-prc is not among the applications of this server now" | Cisco PRC was installed or upgraded a moment ago, or its product file, `/etc/cisco-apps.d/cisco-prc.toml`, is missing or wrong | Wait a minute. If it stays, install it again, with the same link |
 | "HTTPS only." | The request did not come through Cisco PRC's Apache file for HTTPS, or that file was changed. Or Cisco PRC listens on a TCP address, and Apache's address is not in [`web.trusted_proxies`](reference.md#configuration-file) | Open `https://svc.example.net/prc/`. If it stays, install it again, with the same link |
 | "Form refused (wrong origin)." | The address in the browser is not the one of `web.admin_base_url`: another name, or the IP address | Open the pages with the server's exact name: `cisco-apps-update --host` prints it |
-| "Form refused (expired page): reload the page and try again." | The page was opened before your last login | Load the page again |
+| "The attempted action was a violation of security protocols and will not be allowed. ...", or "Form refused (expired page)." when you log out | The page was opened before your last login | Open the page again from the menu, then do it again |
 | "This form was already sent, or its page is too old: nothing was done again." | A double click, or a page left open for long | Look at the page as it is now, then do it again if needed |
 | "The rights cannot be checked: the list of administrators could not be read from CUCM for 15 minutes" | CUCM does not answer Cisco Apps. Your session is still there | [Cisco Apps' table on CUCM](https://github.com/darkponay/cisco-apps/blob/main/docs/troubleshoot.md#cucm) |
+| "The requested page does not exist." | The address is not one of Cisco PRC's: an old bookmark, for example | "click here", on this page, opens the About page |
+| "An error has occurred" | Cisco PRC made a mistake: its log says which one | `journalctl -u cisco-prc -n 50 --no-pager`. Load the page again; if it stays, `systemctl restart cisco-prc` |
 | "Not Found" at `/prc/` | `web.admin_base_url` is empty in `/etc/cisco-prc/config.toml`: there are no pages then | [Set it](reference.md#configuration-file), then `systemctl restart cisco-prc` |
 | Your password is refused, nobody can log in | The login page is Cisco Apps' | [Its own table](https://github.com/darkponay/cisco-apps/blob/main/docs/troubleshoot.md#nobody-can-log-in) |
 | CUCM's images are missing | They are Cisco Apps' | [Its own table](https://github.com/darkponay/cisco-apps/blob/main/docs/troubleshoot.md#images-of-cucm) |
@@ -128,6 +133,7 @@ Do not repeat `cisco-prc check` meanwhile: it sends the password each time.
 | | It was added to CUCM a moment ago | Wait 5 minutes |
 | | It is not a desk phone: its device name does not begin with `SEP` | Nothing: Jabber and CTI ports have no screen that Cisco PRC can read |
 | "The phones have not been read in CUCM yet" | Cisco PRC has just started | Wait a moment. If it stays: [Cisco PRC does not read CUCM](#cisco-prc-does-not-read-cucm) |
+| "Where the phones are registered has not been read yet", and every **Status** is Unknown | Cisco PRC has just started | Wait a minute, and refresh the page |
 | "This phone is not in CUCM (or no longer is)" | It was deleted, or its name is not the one of the address | Open it from the list |
 | "The remote control account cisco-prc-remote does not control SEP..." | The phone is not in its Controlled Devices | [Let Cisco PRC control another phone](use.md#let-cisco-prc-control-another-phone) |
 | "is not registered with CUCM (RisPort70: ...)" | The phone is off, disconnected, or refused by CUCM | Look at the phone, and at its page in CUCM |
@@ -151,6 +157,7 @@ Do not repeat `cisco-prc check` meanwhile: it sends the password each time.
 | "Type a number of 1 to 32 digits (0-9, * and #, a + in front)." | Another character is in the number | Type the digits only |
 | A number with `+` is refused | Some models may not accept it | Dial it with your prefix for outside calls |
 | There is no **Start Live View** button | JavaScript is off, or the phone cannot be used now | Read the Status box. The other buttons work without JavaScript |
+| There are no **Keys** and no **Dial** | Cisco PRC cannot reach this phone: it is not controlled, or not registered | Read the Status box: its words are in this table or in the one above |
 | "This page belongs to an earlier session: reload it." | You logged in again meanwhile | Load the page again |
 | "Cisco PRC answered in an unexpected way (HTTP 503)." | The service restarts, or is stopped | Wait a few seconds, then try again. If it stays, load the page again: [The pages do not open](#the-pages-do-not-open) |
 | "Cisco PRC does not answer: the key may not have been sent.", "Cisco PRC does not answer: the screen is not up to date." | Your browser no longer reaches the server | Check your own network, look at the screen, then try again |
@@ -189,10 +196,13 @@ curl -s -m 10 -o /dev/null -w '%{http_code}\n' http://192.0.2.50/CGI/Screenshot
 | "Cisco PRC cannot ask CUCM's authentication service" | TCP port 8443 of the publisher, or its page `/ccmcip/authenticate.jsp`. If the message adds "this test counts as a refusal", do not repeat it | Open `https://cucm-pub.example.net:8443/ccmcip/authenticate.jsp` from the server's network |
 | **Test Account** succeeds, but every phone refuses the account | The phones ask another address than the publisher | Check **URL Authentication** in CUCM ([The phones](setup.md#the-phones)) |
 | "For another remote control account, type its password" | Cisco PRC never sends a saved password for another account | Type the password too |
-| "The password typed was not kept" | A password is never shown again, even after a test | Type it again before **Save** |
+| "The password typed was not kept" | A password is never shown again, even after a test | Type it again in both fields before **Save** |
 | "This password contains characters that CUCM does not accept (or it is too long)." | Nothing was sent to CUCM | Type it again, by hand |
 | "CUCM is not answering yet: the test goes on.", "A check with this account is already in progress." | CUCM is slow to answer the test | Wait a minute, then try again |
-| "These settings were changed meanwhile by ..." | Another administrator saved this page | Make your change again on the values shown, then **Save** |
+| "Remote Control Account Password and Confirm Remote Control Account Password fields do not match." | The two fields are different. Nothing was sent to CUCM, nothing was saved | Type the password again in both |
+| "This configuration was changed by another administrator while this page was open." | Somebody saved this page after you opened it | Make your change again on the values shown, then **Save** |
+| "The saved settings do not give a valid configuration (...): the page shows the ones in service." | The database was changed by hand | **Saved Settings That Cannot Be Used** lists the saved values. Correct the fields, then **Save**: the values of the page replace them |
+| "The database could not be written." | The disk is full, or the file cannot be written | `df -h /var/lib/cisco-prc`, then the [log](#logs) |
 | "Saved, but Cisco PRC could not take these settings at once" | The reason is in the message | `systemctl restart cisco-prc` |
 
 ### A refused password
@@ -201,8 +211,8 @@ curl -s -m 10 -o /dev/null -w '%{http_code}\n' http://192.0.2.50/CGI/Screenshot
    locked (**Time Locked Due to Failed Logon Attempts**). If it is, check **Reset Hack Count**, then **Save**.
 2. **Its password changed**: type the new one on **System > Remote Control Settings**, then **Save**. Cisco PRC uses
    it at once, and the pause ends.
-3. **Its password is the same**, and the account is unlocked: click **Test Account**, with the password field empty.
-   Once CUCM accepts the account, the pause ends.
+3. **Its password is the same**, and the account is unlocked: click **Test Account**, with both password fields
+   empty. Once CUCM accepts the account, the pause ends.
 
 After 2 refusals in a row, Cisco PRC sends nothing with this account for 30 minutes: neither to the phones, nor for a
 test or a new password. The page says how many minutes are left.
@@ -215,7 +225,7 @@ installation, `WARNING:` what is still to be done.
 
 | What you see | Why | What to do |
 |---|---|---|
-| "... needs cisco-apps level 7: upgrade Cisco Apps first.", "install or upgrade cisco-apps (level 7) first" | Cisco Apps is missing, or too old. Nothing was changed | [Upgrade Cisco Apps](https://github.com/darkponay/cisco-apps/blob/main/docs/setup.md#upgrade), then install Cisco PRC again |
+| "... needs cisco-apps level 8: upgrade Cisco Apps first.", "install or upgrade cisco-apps (level 8) first" | Cisco Apps is missing, or too old. Nothing was changed | [Upgrade Cisco Apps](https://github.com/darkponay/cisco-apps/blob/main/docs/setup.md#upgrade), then install Cisco PRC again |
 | "Cisco PRC is installed for ... (web.admin_base_url in ...), not ...: to move it, edit web.admin_base_url there first" | The installer was run by hand with another `--host` | Leave `--host` out. To change the name: [Configuration file](reference.md#configuration-file) |
 | An error of `pip` | The server cannot download the Python libraries from PyPI | Let it reach `pypi.org` and `files.pythonhosted.org`, port 443, then install again |
 | "Cisco PRC did not start (above: its last log lines; systemctl status cisco-prc)" | The service stops by itself. The lines above this message say why | [The service does not start](#the-service-does-not-start) |

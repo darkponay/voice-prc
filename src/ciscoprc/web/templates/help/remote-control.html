@@ -1,16 +1,18 @@
 <h2>Phone Remote Control</h2>
 <p>Device > Phone, then a device name, opens the phone's Remote Control page: its screen as it was when the page
-loaded, its keys, a number to dial, and what CUCM knows of it.</p>
+loaded, its keys, a number to dial, and what CUCM knows of it. When Cisco PRC cannot reach the phone (it is not
+controlled, or not registered), the page has no Keys and no Dial, and the Status box says why.</p>
 
 <h3>Phone Screen</h3>
 <p>Cisco PRC asks the phone for its screen (CGI/Screenshot) when the page opens, and shows it as the phone
-sent it (converted to PNG). An older phone takes a few seconds to send it. Refresh, in the toolbar, takes a new
-one.</p>
-<p>Start Live View reads the screen again every <code>phones.live_view_seconds</code> (3 seconds by default; set on
-<a href="{{ help_url }}/remote-settings">Remote Control Settings</a>), never before the phone has sent the last
+sent it (converted to PNG), with the time it was taken. An older phone takes a few seconds to send it. Refresh, in the
+toolbar, takes a new one.</p>
+<p>Start Live View, in the toolbar, reads the screen again every 3 seconds (Live View Refresh, on
+<a href="{{ help_url }}/remote-settings">Remote Control Settings</a>, sets another time),
+never before the phone has sent the last
 one, and only while the browser tab is visible; Stop Live View stops it. Watching a phone does not count as using
 the session: an administrator who only watches is logged out after the idle time, as in CUCM. The live view needs
-JavaScript; every other part of the page works without it.</p>
+JavaScript, so its button is not there without it; the rest of the page works.</p>
 
 <h3>Keys</h3>
 <p>Each button presses one key of the phone (CGI/Execute), as a finger would: the softkeys (1 to 5, from the

@@ -10,17 +10,18 @@ import re
 import time
 
 import pytest
+from ciscoapps_client.reading import read
 
 from ciscoprc.cucm import phones, soap
 from ciscoprc.cucm.phones import Inventory, Line, Phone
 from ciscoprc.cucm.risport import Registration
-from ciscoprc.phone.client import PhoneRefused
+from ciscoprc.phone.client import PhoneFailed, PhoneRefused
 from ciscoprc.remote import Remote
 from ciscoprc.server import NO_PASSWORD
 from ciscoprc.web import phones as phone_pages
 from tests.test_phones import row
 from tests.test_remote import FakePhones
-from tests.test_web import BASE, LOGIN, ORIGIN, csrf_of, login, page, web  # noqa: F401 - web: the fixture
+from tests.test_web import BASE, LOGIN, ORIGIN, PERSON, csrf_of, login, show, web  # noqa: F401 - web: the fixture
 
 CONTROLLED, OTHER, DOWN, NO_IP = "SEP00AA00000001", "SEP00AA00000002", "SEP00AA00000003", "SEP00AA00000004"
 IP = "192.0.2.50"
@@ -68,42 +69,66 @@ def post(client, admin, path, headers=ORIGIN, **form):
     return client.post(f"/ui/phones/{path}", data={"csrf": csrf_of(admin), **form}, headers=headers)
 
 
+def said(page):
+    """The Status box, as one text."""
+    return " ".join(text for _, text in page.status)
+
+
+def keys_of(page):
+    """The values of the keys that the page offers ([]: no group Keys)."""
+    return [key.attrs["value"] for key in page.root.all("button", name="key")]
+
+
 def test_the_list_shows_every_desk_phone_its_registration_and_control(site):
     client, *_ = site
-    page = client.get("/ui/phones")
+    page = show(client, "/phones")
     assert page.status_code == 200
-    listed = re.findall(rf'<a href="{re.escape(BASE)}/phones/(SEP\w+)"', page.text)
-    assert sorted(set(listed)) == [CONTROLLED, OTHER, DOWN, NO_IP]
-    text = re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", page.text))
-    assert "Registered with cucm-sub1" in text and "UnRegistered" in text and IP in text
-    assert f'href="{BASE}/phones/{CONTROLLED}"' in page.text
-    assert "4 desk phones" in text
-    found = client.get("/ui/phones", params={"field": "number", "op": "begins", "q": "1003"})
-    assert OTHER in found.text and CONTROLLED not in re.sub(r'href="[^"]+"', "", found.text.split("<table", 1)[-1])
+    assert [(row[0], row[5], row[6], row[7]) for row in page.rows] == [
+        (CONTROLLED, "Registered with cucm-sub1", IP, "Controlled"),
+        (OTHER, "Registered with cucm-sub1", "192.0.2.51", "Not controlled"),
+        (DOWN, "UnRegistered", "", "Controlled"),
+        (NO_IP, "Registered with cucm-sub1", "", "Controlled")]
+    assert page.rows[0][4] == "1001 1002" and page.link(CONTROLLED) == f"{BASE}/phones/{CONTROLLED}"
+    assert [kind for kind, _ in page.status] == ["info"]
+    assert re.fullmatch(r"Phones read in CUCM on \d{4}-\d\d-\d\d \d\d:\d\d \S+", said(page))
+    assert [row[0] for row in show(client, "/phones", field="number", op="begins", q="1003").rows] == [OTHER]
 
 
 def test_the_list_says_why_no_phone_can_be_controlled(site):
     client, state, *_ = site
     fake = client.fake
     state.inventory = dataclasses.replace(state.inventory, controlled=frozenset())
-    assert "controls no phone in CUCM" in client.get("/ui/phones").text
+    assert "controls no phone in CUCM" in said(show(client, "/phones"))
     state.inventory = dataclasses.replace(state.inventory, controlled=frozenset({CONTROLLED}))
     state.remote = Remote(None, why=NO_PASSWORD)
-    assert "password is not set" in client.get("/ui/phones").text
+    assert "password is not set" in said(show(client, "/phones"))
     fake.cucm["api_user"] = "cisco-prc-remote"  # cisco-apps' account is given this one meanwhile
     fake.version += 1
     asyncio.run(state.take_settings(asyncio.run(state.apps.settings())))
-    assert "is also the CUCM account of this server's applications" in page(client, "/ui/phones")[1]
+    assert "is also the CUCM account of this server's applications" in said(show(client, "/phones"))
 
 
 def test_a_controlled_phone_shows_its_screen_and_its_keys(site):
     client, _, _, fake = site
     page = client.get(f"/ui/phones/{CONTROLLED.lower()}")
     assert page.status_code == 200 and fake.sent == [("screenshot", IP)]
-    assert re.search(r'<img id="screen"[^>]* src="data:image/png;base64,[A-Za-z0-9+/=]+" width="2" height="1"', page.text)
-    assert "sent as BMP 24 bits" in page.text
-    assert 'name="key" value="Soft1"' in page.text and 'name="key" value="Line2"' in page.text
-    assert " disabled" not in page.text.split('id="keyform"', 1)[1].split("</form>", 1)[0]
+    seen = read(page)
+    assert seen.title == "Phone Remote Control" and seen.status == [("info", "Status: Ready")]
+    assert list(seen.groups) == ["Phone Screen", "Keys", "Dial", "Phone Information"]
+    picture = seen.root.first("img", id="screen").attrs
+    assert re.fullmatch(r"data:image/png;base64,[A-Za-z0-9+/=]+", picture["src"])
+    assert (picture["width"], picture["height"]) == ("2", "1") and "sent as BMP 24 bits" in seen.groups["Phone Screen"].text
+    assert {"Soft1", "Soft5", "NavSelect", "KeyPad0", "Line2", "Messages", "Speaker"} <= set(keys_of(seen))
+    assert "Line3" not in keys_of(seen) and not seen.groups["Keys"].all(disabled=True)
+    assert "A call answered, made or ended here is a real call." in seen.groups["Keys"].text
+    assert seen.values["Device Name"] == CONTROLLED and seen.values["Owner User ID"] == "bjones"
+    assert seen.values["Status"] == "Registered with cucm-sub1" and seen.values["IP Address"] == IP
+    assert seen.values["Remote Control Account"] == f"cisco-prc-remote (controls {CONTROLLED})"
+    # Refresh takes the screen again. The live view needs the script, which shows its button.
+    assert seen.toolbar == ["Refresh", "Start Live View"] and seen.bottom == []
+    assert "hidden" in seen.root.first("button", id="liveview").attrs
+    assert seen.link("Refresh") == f"{BASE}/phones/{CONTROLLED}"
+    assert seen.related == [("phones", "Back To Find/List"), ("settings_remote", "Remote Control Settings")]
     assert re.search(rf'<script src="{re.escape(BASE)}/static/remote\.js\?v=\w+" defer>', page.text)
     csp = page.headers["content-security-policy"]
     assert re.search(rf"script-src [^;]*{re.escape(BASE)}/static/remote\.js[ ;]", csp)
@@ -119,14 +144,29 @@ def test_a_controlled_phone_shows_its_screen_and_its_keys(site):
 ])
 def test_a_phone_that_cannot_be_reached_gets_nothing(site, name, text):
     client, _, admin, fake = site
-    page = client.get(f"/ui/phones/{name}")
-    assert page.status_code == 200 and text in page.text
-    assert "remote.js" not in page.text and re.search(r'value="Soft1"[^>]*disabled', page.text)
+    page = show(client, f"/phones/{name}")
+    assert page.status_code == 200 and page.status[0][0] == "error" and text in said(page)
+    # Nothing that would do nothing: no key, no number to dial, no live view.
+    assert list(page.groups) == ["Phone Screen", "Phone Information"] and keys_of(page) == []
+    assert page.toolbar == ["Refresh"] and "remote.js" not in page.html
     key = post(client, admin, f"{name}/key", key="Soft1")
-    assert key.status_code == 303 and text in client.get(key.headers["location"]).text
+    assert key.status_code == 303 and text in said(read(client.get(key.headers["location"])))
     screen = client.get(f"/ui/phones/{name}/screen", headers={"X-CSRF-Token": csrf_of(admin)})
     assert screen.status_code == 409 and text in screen.json()["error"]
     assert fake.sent == []
+
+
+def test_a_phone_without_a_screen_to_show_keeps_its_keys(site):
+    """Reachable, but its screen did not come: the Status box says why, and the keys still work."""
+    client, _, admin, fake = site
+    fake.answer = PhoneFailed("the phone's Web Access refused CGI/Screenshot (HTTP 404)")
+    page = show(client, f"/phones/{CONTROLLED}")
+    assert page.status == [("error", f"{CONTROLLED}: the phone's Web Access refused CGI/Screenshot (HTTP 404).")]
+    assert list(page.groups) == ["Phone Screen", "Keys", "Dial", "Phone Information"] and "Soft1" in keys_of(page)
+    assert page.root.first("img", id="screen") is None or "src" not in page.root.first("img", id="screen").attrs
+    assert "No screen to show." in page.groups["Phone Screen"].text and "Start Live View" in page.toolbar
+    fake.answer = None
+    assert post(client, admin, f"{CONTROLLED}/key", headers=JSON, key="Soft1").json()["ok"] is True
 
 
 def test_registrations_too_old_are_not_trusted(site):
@@ -138,8 +178,12 @@ def test_registrations_too_old_are_not_trusted(site):
 
 def test_a_phone_not_in_cucm_is_not_found(site):
     client, _, admin, fake = site
-    assert client.get("/ui/phones/SEP0000DEADBEEF").status_code == 404
-    assert client.get("/ui/phones/CSFJDUPONT").status_code == 404
+    page = show(client, "/phones/SEP0000DEADBEEF")
+    assert page.status_code == 404 and page.title == "Phone Remote Control" and page.toolbar == [] and page.groups == {}
+    assert page.status == [("error", "This phone is not in CUCM (or no longer is), as Cisco PRC last read it.")]
+    assert page.related == [("phones", "Back To Find/List")]
+    for name in ("CSFJDUPONT", "9" * 30, "SEP" + "9" * 300, "%00", "%C3%A9"):
+        assert client.get(f"/ui/phones/{name}").status_code == 404, name
     assert post(client, admin, "SEP0000DEADBEEF/key", headers=JSON, key="Soft1").status_code == 404
     assert fake.sent == []
 
@@ -150,8 +194,7 @@ def test_a_key_is_sent_once_logged_and_back_to_the_page(site, caplog):
     sent = post(client, admin, f"{CONTROLLED}/key", key="NavSelect")
     assert sent.status_code == 303 and sent.headers["location"] == f"{BASE}/phones/{CONTROLLED}"
     assert fake.sent == [("execute", IP, ("Key:NavSelect",))]
-    page = client.get(sent.headers["location"])
-    assert "sent to SEP00AA00000001." in page.text
+    assert read(client.get(sent.headers["location"])).status == [("info", "“Navigation Select” sent to SEP00AA00000001.")]
     assert any("bjones sent Key:NavSelect to SEP00AA00000001" in r.getMessage() for r in caplog.records)
     # The same key again: a second press (no single-use form token).
     assert post(client, admin, f"{CONTROLLED}/key", key="NavSelect").status_code == 303
@@ -171,9 +214,11 @@ def test_keys_for_the_script_answer_json(site):
 
 def test_only_known_keys_and_numbers_are_sent(site):
     client, _, admin, fake = site
-    assert post(client, admin, f"{CONTROLLED}/key", key="Init:Services").status_code == 400
+    assert post(client, admin, f"{CONTROLLED}/key", key="Init:Services").text == "This key does not exist."
+    person = read(post(client, admin, f"{CONTROLLED}/key", headers={**ORIGIN, **PERSON}, key="Init:Services"))
+    assert person.status_code == 400 and "This key does not exist." in person.root.text
     bad = post(client, admin, f"{CONTROLLED}/dial", number="12a")
-    assert bad.status_code == 303 and "Type a number of 1 to 32 digits" in client.get(bad.headers["location"]).text
+    assert bad.status_code == 303 and "Type a number of 1 to 32 digits" in said(read(client.get(bad.headers["location"])))
     assert post(client, admin, f"{CONTROLLED}/dial", headers=JSON, number="Key:Soft1").status_code == 400
     assert [s for s in fake.sent if s[0] == "execute"] == []
     fake.sent.clear()
@@ -247,9 +292,10 @@ def test_the_pages_work_before_the_phones_are_read(site):
     state.inventory = None
     listing = client.get("/ui/phones")
     assert listing.status_code == 200
+    assert read(listing).status == [
+        ("warning", "The phones have not been read in CUCM yet: refresh the page in a moment.")]
     page = client.get(f"/ui/phones/{CONTROLLED}")
-    assert page.status_code == 303 and page.headers["location"] == f"{BASE}/phones"
-    assert "have not been read in CUCM yet" in client.get("/ui/phones").text
+    assert page.status_code == 303 and page.headers["location"] == f"{BASE}/phones"  # the list says why
     # A page open since before a restart of Cisco PRC (the session outlives it) says the same, not "not in CUCM".
     screen = client.get(f"/ui/phones/{CONTROLLED}/screen", headers={"X-CSRF-Token": csrf_of(admin)})
     key = post(client, admin, f"{CONTROLLED}/key", headers=JSON, key="Soft1")
@@ -270,6 +316,23 @@ def test_the_script_handles_every_answer_of_the_server():
     assert "innerHTML" not in script and "eval(" not in script
 
 
+def test_the_list_says_that_the_registrations_are_not_read_yet(site):
+    client, state, _, _ = site
+    state.registrations, state.registrations_at = {}, None
+    page = read(client.get("/ui/phones"))
+    assert ("warning", phone_pages.NOT_REGISTERED_YET) in page.status
+    state.registrations_at = time.monotonic()
+    assert phone_pages.NOT_REGISTERED_YET not in said(read(client.get("/ui/phones")))
+
+
+def test_an_empty_list_says_whether_the_phones_were_read(site):
+    client, state, _, _ = site
+    state.inventory = dataclasses.replace(state.inventory, phones={})
+    assert phone_pages.NO_PHONE in client.get("/ui/phones").text
+    state.inventory = None
+    assert phone_pages.NO_PHONE_YET in client.get("/ui/phones").text
+
+
 def test_the_list_says_why_the_phones_were_never_read(site):
     client, state, _, _ = site
     state.inventory = None
@@ -283,7 +346,7 @@ def test_the_list_says_why_the_phones_were_never_read(site):
     for _ in range(4):
         asyncio.run(state._once("phones", 300, fault))
     asyncio.run(state._once("registrations", 60, forbidden))
-    text = page(client, "/ui/phones")[1]
+    text = said(show(client, "/phones"))
     assert "Reading the phones in CUCM fails (4 tries). CUCM accepts the account cisco-apps-api, but refuses its " \
            "reading of the phones (no SELECT permission): give it “Standard AXL API Access”" in text
     assert "Reading in CUCM where the phones are registered fails (1 try). CUCM accepts the account cisco-apps-api" in text
@@ -296,17 +359,18 @@ def test_the_list_says_when_the_remote_control_is_paused_and_no_longer_after(sit
     state.remote._clock = lambda: clock[0]
     state.remote.refused = "the phone refused the remote control account (HTTP 401)"
     state.remote._paused_until = clock[0] + 60
-    assert "sends nothing to the phones for 1 more minute(s)" in client.get("/ui/phones").text
+    assert "sends nothing to the phones for 1 more minute(s)" in said(show(client, "/phones"))
     clock[0] += 60
-    assert "sends nothing to the phones" not in client.get("/ui/phones").text
+    assert "sends nothing to the phones" not in said(show(client, "/phones"))
 
 
 def test_the_call_keys_follow_the_phones_model(site):
-    client, _, _, _ = site
-    fixed = client.get(f"/ui/phones/{CONTROLLED}").text  # a Cisco 8845
-    assert 'value="FixedFeature1"' in fixed and 'value="FixedFeature3"' in fixed and 'value="Hold"' not in fixed
-    other = client.get(f"/ui/phones/{NO_IP}").text  # a Cisco 7841
-    assert 'value="Hold"' in other and 'value="FixedFeature1"' not in other
+    client, state, _, _ = site
+    fixed = keys_of(show(client, f"/phones/{CONTROLLED}"))  # a Cisco 8845
+    assert "FixedFeature1" in fixed and "FixedFeature3" in fixed and "Hold" not in fixed
+    state.registrations[NO_IP] = (registration(NO_IP, ips=("192.0.2.53",)), time.monotonic())
+    other = keys_of(show(client, f"/phones/{NO_IP}"))  # a Cisco 7841
+    assert "Hold" in other and "FixedFeature1" not in other
 
 
 # ----- CUCM, as cisco-apps gives it ---------------------------------------------------------------
@@ -324,10 +388,11 @@ def test_every_page_says_when_cucm_is_not_set_up(site):
     client, state, _, fake = site
     client.fake.set_cucm(publisher="")
     take(state)
-    for path in ("/ui/phones", "/ui/about", "/ui/settings/remote"):
-        status, text = page(client, path)
-        assert status == 200 and "CUCM is not set up yet: set it up on Cisco Apps Administration" in text, path
-    text = page(client, "/ui/phones")[1]
+    for path in ("/phones", "/about", "/settings/remote"):
+        page = show(client, path)
+        assert page.status_code == 200, path
+        assert "CUCM is not set up yet: set it up on Cisco Apps Administration" in said(page), path
+    text = show(client, "/phones").root.text
     assert "refresh the page in a moment" not in text and CONTROLLED not in text
     # The phones' own pages lead back to the list, which says why; no key goes out.
     gone = client.get(f"/ui/phones/{CONTROLLED}")
@@ -346,8 +411,9 @@ def test_while_cucm_refuses_the_password_the_phones_stay_and_the_pages_say_when_
         raise soap.CucmAuthError("HTTP 401", retry_in=2100.0)
 
     asyncio.run(state._once("phones", 300, refused))
-    status, text = page(client, "/ui/phones")
-    assert status == 200 and CONTROLLED in text
+    page = show(client, "/phones")
+    text = said(page)
+    assert page.status_code == 200 and page.rows[0][0] == CONTROLLED
     assert "CUCM refuses the password of the account cisco-apps-api (locked?)" in text
     assert re.search(r"will try again at \d\d:\d\d\. If it changed in CUCM, save the new one on Cisco Apps Admin", text)
     assert text.count("CUCM refuses the") == 1  # said once, not for each job too

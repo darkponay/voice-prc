@@ -1,14 +1,13 @@
 """The config page (administrators only): the host's common login, CSRF, the header, the menus. What every application does
-alike (who may see a page, Logout, the inactivity box) is tested with the library, in cisco-apps; here, that Cisco PRC uses
-it."""
+alike (who may see a page, Logout, the inactivity box, how a page looks) is tested with the library, in cisco-apps; here,
+that Cisco PRC uses it."""
 
 import dataclasses
-import datetime as dt
-import html
 import re
 
 import pytest
 from ciscoapps_client import COOKIE
+from ciscoapps_client.reading import read
 from ciscoapps_client.testing import APPS, PUBLISHER, FakeCiscoApps
 from starlette.testclient import TestClient
 
@@ -20,6 +19,7 @@ from tests.fakecucm import BASE, EXAMPLE, SITE, make_state
 
 ORIGIN = {"Origin": SITE}
 LOGIN = f"{SITE}/?app=cisco-prc"  # the host's login page, Cisco PRC chosen
+PERSON = {"Accept": "text/html"}  # a browser that opens a page: a refusal is one too; for a program, a line of text
 
 
 def browser(app, fake):
@@ -56,32 +56,9 @@ def csrf_of(admin):
     return session_of(admin).csrf
 
 
-IDLE_SCRIPT_TAG = re.compile(r'<script src="https://testserver/ui/static/idle\.js\?v=[0-9a-f]{12}" defer></script>')
-
-
-def no_inline_script(text):
-    """The CSP allows one script, the inactivity box's, by its address: a page holds no other script, and nothing inline."""
-    return "<script" not in IDLE_SCRIPT_TAG.sub("", text, count=1)
-
-
-def new_form(admin):
-    """A single-use form token, as a rendered page would carry."""
-    return session_of(admin).new_form()
-
-
-def post(client, admin, path, token=None, **data):
-    fields = {"csrf": csrf_of(admin), "form": token or new_form(admin), **data}
-    return client.post(path, data=fields, headers=ORIGIN)
-
-
-def page(client, path):
-    """A page's status and text, unescaped, with its white space as one space (as it reads)."""
-    response = client.get(path)
-    return response.status_code, re.sub(r"\s+", " ", html.unescape(response.text))
-
-
-def menu_of(text):
-    return text[text.index('<nav class="menubar"'): text.index("</nav>")]
+def show(client, path, **params):
+    """A page, as its reader sees it (ciscoapps_client.reading)."""
+    return read(client.get(f"/ui{path}", params=params or None))
 
 
 # ----- who gets in -----------------------------------------------------------------------------
@@ -113,7 +90,7 @@ def test_the_login_is_the_hosts(web):
         response = client.get(path)
         assert response.status_code == 303 and response.headers["location"] == LOGIN, path
     home = login(client)
-    assert home.status_code == 200 and "<b>Bob Jones</b>" in home.text
+    assert home.status_code == 200 and "bjones" in read(home).root.text
     assert "frame-ancestors 'none'" in home.headers["content-security-policy"]
     assert home.headers["cache-control"] == "no-store"
     # No page asks for a password of CUCM, and nothing of the login is Cisco PRC's.
@@ -136,6 +113,9 @@ def test_while_cisco_apps_does_not_answer_the_pages_say_so(web):
     fake.down = True
     response = client.get("/ui/phones")
     assert response.status_code == 503 and "common login of this server does not answer" in response.text
+    page = read(client.get("/ui/phones", headers=PERSON))
+    assert page.status_code == 503 and "This page is not available now." in page.root.text
+    assert "The common login of this server does not answer" in page.root.text and page.menus == {}
     assert client.get("/health").json()["ready"] is False
     assert client.get("/health").json()["login (cisco-apps)"] == "does not answer"
     fake.down = False
@@ -173,17 +153,19 @@ def test_logout_ends_the_session_everywhere(web):
     assert client.get("/ui/phones").headers["location"].startswith(LOGIN)
 
 
-def test_css_is_served(web):
+def test_the_files_of_the_pages_are_at_cisco_prcs_address(web):
     client, *_ = web
-    response = client.get("/ui/static/cisco-prc.css")
-    assert response.status_code == 200 and response.headers["content-type"].startswith("text/css")
-    # Pages name the stylesheet with its version: a new one is not hidden by the browser's copy.
-    text = login(client).text
-    href = text.split('rel="stylesheet" href="', 1)[1].split('"', 1)[0]
-    assert href.startswith(f"{BASE}/static/cisco-prc.css?v=") and len(href.rsplit("=", 1)[1]) == 12
-    assert client.get(href.removeprefix(SITE)).content == response.content
-    # CUCM's favicon, at Cisco PRC's address like its other images.
-    assert f'<link rel="icon" href="{BASE}/static/cucm/favicon.ico">' in text
+    page = read(login(client)).root
+    # The kit's style sheet, then Cisco PRC's own: the screen and the keys of a phone.
+    sheets = [link.attrs["href"] for link in page.all("link", rel="stylesheet")]
+    assert [re.sub(r"\?v=[0-9a-f]{12}$", "", sheet) for sheet in sheets] == [
+        f"{BASE}/static/ciscoapps.css", f"{BASE}/static/cisco-prc.css"]  # with their version: a new one is not hidden
+    for sheet in sheets:
+        response = client.get(sheet.removeprefix(SITE))
+        assert response.status_code == 200 and response.headers["content-type"].startswith("text/css")
+    # CUCM's favicon, at Cisco PRC's address like its other images: Apache serves them (deploy/apache), Cisco PRC has none.
+    assert page.first("link", rel="icon").attrs["href"] == f"{BASE}/static/cucm/favicon.ico"
+    assert client.get("/ui/static/cucm/Save24.gif").status_code == 404
 
 
 def test_admin_url_must_be_https(tmp_path):
@@ -217,30 +199,43 @@ def test_what_starlette_answers_itself_has_the_security_headers_too(web):
     assert response.headers["x-frame-options"] == "DENY"
 
 
-# ----- CUCM look: theme images, navigation, header, menus, toolbar ------------------------------
+def test_a_person_gets_a_page_for_a_refusal(web, monkeypatch):
+    client, state, *_ = web
+    login(client)
+    page = read(client.get("/ui/nothing", headers=PERSON))
+    assert page.status_code == 404 and "The requested page does not exist." in page.root.text
+    assert page.link("click here") == f"{BASE}/about"
+    page = read(client.post("/ui/settings/remote/save", data={"csrf": "nope"}, headers={**ORIGIN, **PERSON}))
+    assert page.status_code == 403 and "Please retry the operation." in page.root.text  # CUCM's words
+    page = read(client.post("/ui/logout", data={"csrf": "nope"}, headers={**ORIGIN, **PERSON}))
+    assert page.status_code == 403 and "Form refused (expired page)." in page.root.text
+    # A mistake of Cisco PRC: the service's log says which one, the page does not.
+    monkeypatch.setattr(state, "phones_age", lambda: 1 / 0)
+    with pytest.raises(ZeroDivisionError):
+        client.get("/ui/phones")
+    person = TestClient(client.app, base_url=SITE, headers={**client.headers, **PERSON}, cookies=client.cookies,
+                        raise_server_exceptions=False)
+    response = person.get("/ui/phones")
+    assert response.status_code == 500 and "An error has occurred" in read(response).root.text
+    assert "ZeroDivisionError" not in response.text
+    assert "frame-ancestors 'none'" in response.headers["content-security-policy"]
 
 
-def test_without_theme_the_images_are_simply_missing(web):
-    client, *_ = web
-    assert client.get("/ui/static/cucm/Save24.gif").status_code == 404
+# ----- the header, the menus, the scripts --------------------------------------------------------
 
 
 def test_the_navigation_menu_is_the_one_of_every_application(web):
     """The applications of the host, Cisco Apps Administration, then CUCM's; "Go" asks cisco-apps."""
     client, *_ = web
     home = login(client)
-    _, text = page(client, "/ui/phones")
-    assert '<div class="hdr-title" role="heading" aria-level="1">Cisco Phone Remote Control</div>' in text
-    assert '<div class="hdr-subtitle">For Cisco Unified Communications Solutions</div>' in text
-    assert f'<form method="get" action="{SITE}/cisco-apps/go" class="hdr-jump">' in text
-    jump = text[text.index('<select id="appNav" name="to">'):]
-    jump = jump[:jump.index("</select>")]
-    assert re.findall(r'<option value="([\w-]+)"[^>]*>([^<]+)</option>', jump) == [(a["key"], a["name"]) for a in APPS]
-    assert re.findall(r'<option value="([\w-]+)" selected>', jump) == ["cisco-prc"]
+    page = show(client, "/phones").root
+    assert "Cisco Phone Remote Control For Cisco Unified Communications Solutions" in page.text
+    jump = page.first("select", id="appNav")
+    assert [(o.attrs["value"], o.text) for o in jump.all("option")] == [(a["key"], a["name"]) for a in APPS]
+    assert [o.attrs["value"] for o in jump.all("option", selected=True)] == ["cisco-prc"]
+    assert f"{SITE}/cisco-apps/go" in [form.attrs["action"] for form in page.all("form", method="get")]
     # Browsers check the menu's form redirect against form-action: CUCM's origin, and only it, is allowed.
     assert f"form-action 'self' https://{PUBLISHER}:8443;" in home.headers["content-security-policy"]
-    user = text[text.index('<div class="hdr-user">'):text.index("</header>")]
-    assert re.findall(r"<b>([^<]+)</b>|>(About|Logout)<", user) == [("Bob Jones", ""), ("", "About"), ("", "Logout")]
 
 
 def test_related_links_go_has_fixed_targets(web):
@@ -256,29 +251,30 @@ def test_the_menus_are_system_then_help(web):
     """CUCM's order: System first, then Device, Help last; each item a noun that opens its page."""
     client, *_ = web
     login(client)
-    _, text = page(client, "/ui/phones")
-    menu = menu_of(text)
-    assert re.findall(r'<span class="navbutton"[^>]*>(\w+)<', menu) == ["System", "Device", "Help"]
-    assert re.findall(r'<a href="([^"]+)"[^>]*>([^<]+)</a>', menu) == [
-        (f"{BASE}/settings/remote", "Remote Control Settings"),
-        (f"{BASE}/phones", "Phone"),
-        (f"{BASE}/help/", "Contents"),
-        (f"{BASE}/help/phones", "This Page"),
-        (f"{BASE}/about", "About"),
-    ]
-    assert menu.count('target="HelpSystem"') == 2
+    assert show(client, "/phones").menus == {
+        "System": [("Remote Control Settings", f"{BASE}/settings/remote")],
+        "Device": [("Phone", f"{BASE}/phones")],
+        "Help": [("Contents", f"{BASE}/help/"), ("This Page", f"{BASE}/help/phones"), ("About", f"{BASE}/about")],
+    }
 
 
-def test_pages_have_no_inline_style(web):
-    """The Content-Security-Policy (style-src 'self') would block inline styles, and allows one
-    script only on every page, the inactivity box's, by its address (test_phone_web.py: the live view's)."""
+def test_pages_have_no_inline_style_nor_script(web):
+    """The Content-Security-Policy blocks them. It allows each script by its address: the kit's two, and the live view's,
+    which only the page of a phone has (test_phone_web.py)."""
     client, *_ = web
     login(client)
-    for path in ("/ui/phones", "/ui/about", "/ui/settings/remote"):
-        response = client.get(path)
-        assert " style=" not in response.text and no_inline_script(response.text) and IDLE_SCRIPT_TAG.search(response.text)
-        assert f"script-src {BASE}/static/idle.js {BASE}/static/remote.js;" in response.headers["content-security-policy"]
-    assert client.get("/ui/static/idle.js").headers["content-type"].startswith("text/javascript")
+    for path in ("/phones", "/about", "/settings/remote", "/help/", "/help/remote-settings"):
+        response = client.get(f"/ui{path}")
+        page = read(response).root
+        assert not page.all(style=True) and not page.all("style"), path
+        scripts = page.all("script")
+        assert all("src" in script.attrs and not script.text for script in scripts), path
+        named = [script.attrs["src"].split("?")[0] for script in scripts]
+        expected = [] if path.startswith("/help") else [f"{BASE}/static/ciscoapps.js", f"{BASE}/static/idle.js"]
+        assert sorted(named) == expected, path
+        policy = next(part.split() for part in response.headers["content-security-policy"].split(";")
+                      if part.split()[:1] == ["script-src"])
+        assert set(policy[1:]) == {f"{BASE}/static/{name}.js" for name in ("ciscoapps", "idle", "remote")}, path
 
 
 def test_the_inactivity_box_is_on_every_page(web):
@@ -294,53 +290,23 @@ def test_the_inactivity_box_is_on_every_page(web):
 
 
 def test_times_are_shown_with_the_time_zone_of_cisco_apps(web):
-    _, state, _, admin = web
-    state.shared = dataclasses.replace(state.shared, timezone="Europe/Paris")
-    assert admin._when("2026-11-19T16:30:05+00:00") == "2026-11-19 17:30 CET"
-    assert admin._when("2026-11-19T16:30:05") == "2026-11-19 17:30 CET"  # stored without zone = UTC
-    assert admin._when(None) == "" and admin._when("garbage") == "garbage"
-    state.shared = dataclasses.replace(state.shared, timezone="Asia/Tokyo")  # changed there: no restart
-    assert admin._when("2026-11-19T16:30:05+00:00") == "2026-11-20 01:30 JST"
-    state.shared = dataclasses.replace(state.shared, timezone="")  # the server's own
-    assert admin._tz is None and admin._when("2026-11-19T16:30:05+00:00").startswith(
-        f"{dt.datetime(2026, 11, 19, 16, 30, tzinfo=dt.UTC).astimezone():%Y-%m-%d %H:%M}")
-
-
-def test_the_grey_toolbar_is_shown_only_with_items(web):
-    """As CUCM's: no empty toolbar under the title bar."""
-    client, *_ = web
+    client, state, _, admin = web
     login(client)
-    assert 'class="toolbar"' not in client.get("/ui/about").text
-    for path in ("/ui/settings/remote",):
-        text = client.get(path).text
-        assert text.count('class="toolbar"') == 1 and 'class="tb-item"' in text, path
-
-
-def test_menu_titles_only_open_their_menu(web):
-    """As in CUCM: clicking “System” or “Help” goes nowhere; the items do."""
-    client, *_ = web
-    text = login(client).text
-    titles = re.findall(r'<(\w+) class="navbutton"([^>]*)>', text)
-    assert [t[0] for t in titles] == ["span"] * 3
-    assert all("href" not in attrs and 'tabindex="0"' in attrs for _, attrs in titles)  # keyboard and taps still open it
-
-
-def test_a_click_cannot_leave_a_menu_open(web):
-    """Menus open while the mouse is over them, or for the keyboard (Tab): never just because a
-    title was clicked or its text selected, which would leave two menus open."""
-    client, *_ = web
-    css = client.get("/ui/static/cisco-prc.css").text
-    assert ":focus-within" not in re.sub(r"/\*.*?\*/", "", css, flags=re.S)  # in rules, not comments
-    assert ".udm > li:hover > ul, .udm > li:has(:focus-visible) > ul { display: block; }" in css
-    rule = css[css.index(".udm > li > .navbutton {") :]
-    assert "user-select: none" in rule[: rule.index("}")]
+    state.store.set_settings({}, by="asmith", secrets={"remote_password": "Remote-Secret-42!"})
+    with state.store._write(bump=False) as db:
+        db.execute("UPDATE secret SET set_at = '2026-11-19T16:30:05+00:00'")
+    for zone, shown in (("Europe/Paris", "2026-11-19 17:30 CET"), ("Asia/Tokyo", "2026-11-20 01:30 JST")):
+        state.shared = dataclasses.replace(state.shared, timezone=zone)  # changed there: no restart
+        client.fake.timezone = zone
+        assert f"Set on {shown} by asmith." in show(client, "/settings/remote").root.text
+        assert admin._time("2026-11-19T16:30:05+00:00") == f"{shown.split()[1]}:05 {shown.split()[2]}"  # a screen's
 
 
 def test_the_pages_carry_cisco_prcs_names_only(web):
     """The names of Cisco PRC: outside "Navigation", no page names another application, its paths or its marker."""
     client, *_ = web
     login(client)
-    for path in ("/ui/about", "/ui/phones", "/ui/settings/remote"):
+    for path in ("/ui/about", "/ui/phones", "/ui/settings/remote", "/ui/help/"):
         text = re.sub(r'<select id="appNav".*?</select>', "", client.get(path).text, flags=re.S)
         for old in ("Cisco PDM", "Phone Directories", "cisco-pdm", "/pdm", "Pdm-Https", "Cisco UMB", "cisco-umb",
                     "/umb", "Umb-Https", "Unity Connection", "Stalwart", "voicemail", "Cisco CLM",

@@ -1,18 +1,20 @@
-"""The settings page (System > Remote Control Settings): every setting of config.PAGE_SETTINGS with its value and its
-origin (“database” or “default”), checked as at start, only what changed written, “Revert to the Default Value”, a page saved
-over newer settings refused (409); the remote control account tested as the phones check it before it is saved, then used at
-once. Its password is write-only: every response and log record is searched for it."""
+"""The settings page (System > Remote Control Settings): every setting of config.PAGE_SETTINGS, checked as at start, only
+what changed written, a value equal to its default removed, “Set to Default”, a page saved over newer settings refused
+(409); the remote control account tested as the phones check it before it is saved, then used at once. Its password is
+typed twice and never shown again: every response and log record is searched for it."""
 
 from __future__ import annotations
 
 import asyncio
-import html
 import logging
 import re
+from dataclasses import replace
 from types import SimpleNamespace
 
 import httpx
 import pytest
+from ciscoapps_client import pages, texts
+from ciscoapps_client.reading import read
 from ciscoapps_client.testing import PUBLISHER, FakeCiscoApps
 
 from ciscoprc.config import PAGE_SETTINGS
@@ -20,68 +22,37 @@ from ciscoprc.cucm import soap
 from ciscoprc.phone.client import PhoneRefused
 from ciscoprc.remote import LIMIT, RemoteError
 from ciscoprc.server import NO_PASSWORD, REMOTE_PASSWORD, create_app
-from ciscoprc.web import settings, views
+from ciscoprc.web import settings
 from ciscoprc.web.views import AdminViews
 from tests.fakecucm import API_PASSWORD, API_USER, Axl, FakeCucm, make_state
 from tests.test_remote import FakePhones
-from tests.test_web import BASE, LOGIN, ORIGIN, browser, csrf_of, login, menu_of
+from tests.test_web import BASE, LOGIN, ORIGIN, browser, csrf_of, login
 
 REMOTE_USER, REMOTE_SECRET, OTHER_SECRET = "cisco-prc-remote", "Remote-Secret-42!", "Other-Secret-43!"
 SET = {"phones.live_view_seconds": 4}  # set some time ago; the other setting has its default
 SET_BY = "jdoe"
 PHONE = "SEP00AA00000001"
+PASSWORD, CONFIRM = "Remote Control Account Password", "Confirm Remote Control Account Password"
+PATH = "/ui/settings/remote"
 
 
-def words(response):
-    """A page as it reads: no tags, one space."""
-    return re.sub(r"\s+", " ", html.unescape(re.sub(r"<[^>]+>", " ", response.text)))
-
-
-def status_box(response):
-    page = response.text
-    start = page.index('<fieldset class="status">')
-    return re.sub(r"\s+", " ", html.unescape(re.sub(r"<[^>]+>", " ", page[start:page.index("</fieldset>", start)])))
-
-
-def under_a_field(response, message):
-    """The message is under a field, not only in the Status box."""
-    page = response.text
-    return message in html.unescape(page[page.index('id="pageform"'):])
-
-
-def form_of(response):
-    """What a browser would send with “Save”: the page form's fields as shown."""
-    page = response.text
-    start = page.index('<form method="post" action="')
-    start = page.index('id="pageform"', start)
-    inner = page[start:page.index("</form>", start)]
-    data: dict[str, object] = {}
-    for tag in re.findall(r"<input [^>]*>", inner) + re.findall(r'<input [^>]*form="pageform"[^>]*>', page):
-        name = re.search(r'name="([^"]+)"', tag)
-        if name is None or 'type="checkbox"' in tag and " checked" not in tag:
-            continue
-        value = re.search(r'value="([^"]*)"', tag)
-        data[name.group(1)] = html.unescape(value.group(1)) if value else ""
-    for name, options in re.findall(r'<select id="[^"]+" name="([^"]+)" form="pageform"[^>]*>(.*?)</select>', page,
-                                    re.S):
-        chosen = re.search(r'<option value="([^"]*)" selected>', options)
-        data[name] = chosen.group(1) if chosen else re.search(r'<option value="([^"]*)"', options).group(1)
-    for name, text in re.findall(r'<textarea id="[^"]+" name="([^"]+)"[^>]*form="pageform"[^>]*>(.*?)</textarea>',
-                                 page, re.S):
-        data[name] = html.unescape(text)
-    data.pop("action", None)
-    return data
-
-
-def save(t, **changes):
-    """“Save” on the settings page, as shown now, with `changes`."""
-    shown = t.client.get("/ui/settings/remote")
-    assert shown.status_code == 200
-    return t.client.post("/ui/settings/remote/save", data={**form_of(shown), **changes}, headers=ORIGIN)
+def said(page):
+    """The Status box, as one text."""
+    return " ".join(text for _, text in page.status)
 
 
 def shown(t):
-    return t.client.get("/ui/settings/remote")
+    return read(t.client.get(PATH))
+
+
+def press(t, button, page=None, **typed):
+    """A button of the settings page, as shown now (or `page`), with `typed` in its fields: the page that comes."""
+    answer = (page or shown(t)).press(t.client, button, headers=ORIGIN, **typed)
+    return shown(t) if answer.status_code == 303 else answer
+
+
+def save(t, **typed):
+    return press(t, "Save", **typed)
 
 
 @pytest.fixture
@@ -139,62 +110,48 @@ def site(tmp_path, monkeypatch, caplog):
     state.store.close()
 
 
-def remote_save(site, **changes):
-    return save(site, **{"phones-control-user": REMOTE_USER, "password": REMOTE_SECRET, **changes})
+def remote(site, button="Save", *, user=REMOTE_USER, password=REMOTE_SECRET, **typed):
+    return press(site, button, **{"phones-control-user": user, "password": password, "password-confirm": password, **typed})
 
 
-# ----- the menu and the page ----------------------------------------------------------------------
+# ----- the page ----------------------------------------------------------------------------------
 
 
-def test_the_system_menu_offers_the_settings_page(site):
-    menu = menu_of(site.client.get("/ui/about").text)
-    system = menu[menu.index(">System<"):menu.index(">Device<")]
-    assert re.findall(r'<a href="([^"]+)">([^<]+)</a>', system) == [
-        (f"{BASE}/settings/remote", "Remote Control Settings")]
-    # What version 0.1 had there is cisco-apps' now.
-    for gone in ("cucm", "access"):
+def test_what_cisco_apps_sets_has_no_page_here(site):
+    for gone in ("cucm", "access"):  # what version 0.1 had there
         assert site.client.get(f"/ui/settings/{gone}").status_code == 404
 
 
-def test_every_setting_is_on_one_page():
-    keys = [k for page in settings.PAGES.values() for k in page.keys]
-    assert sorted(keys) == sorted(PAGE_SETTINGS) and len(keys) == len(set(keys))
-    remote = settings.PAGES["remote"]
-    assert (remote.password, remote.password_label, remote.account_key) == (
-        "remote_password", "Remote Control Account Password", "phones.control_user")
-    assert settings.PASSWORDS == ("remote_password",) == (REMOTE_PASSWORD,)
+def test_every_setting_is_on_the_page():
+    assert sorted(f.key for f in settings.FIELDS if f.kind != "password") == sorted(PAGE_SETTINGS)
+    assert settings.PASSWORD.kind == "password" and settings.REMOTE_PASSWORD == REMOTE_PASSWORD
 
 
-def test_the_page_shows_its_settings_values_and_origins(site):
+def test_the_page_shows_its_settings_and_the_suggested_values(site):
     page = shown(site)
-    text = words(page)
-    assert re.search(r"Live View Refresh \(seconds\) .*?Value: database \(set \S+ \S+ \S+ by jdoe\)", text)
-    assert "Revert to the Default Value (the default: 3)" in text and 'value="4"' in page.text
-    assert re.search(r"Remote Control Account .*?Value: default", text)
-    assert '<label for="password">Remote Control Account Password</label>' in page.text  # under its account
-    places = [text.index(t) for t in ("Remote Control Account", "Remote Control Account Password", "Live View Refresh")]
-    assert places == sorted(places)
-    assert "Password: not set" in text and "Test Account" in text
-    assert "is tested in CUCM before being saved, as the phones will check it" in text
-    assert "Cisco PRC uses the settings saved at once, without a restart." in text
+    assert page.title == "Remote Control Settings" and page.status == [("info", "Status: Ready")]
+    assert page.toolbar == page.bottom == ["Save", "Set to Default", "Test Account"]
+    assert page.related == [("phones", "Phones")]
+    assert list(page.groups) == ["Remote Control Account Information", "Live View Information"]
+    account, live = page.groups.values()
+    assert page.values["Remote Control Account"] == "" and page.values["Live View Refresh"] == "4"
+    assert "Use an account with no roles: the phones receive its password in clear." in account.text
+    assert "No password is set." in account.text and "Leave both fields empty" not in account.text
+    assert "Suggested Value" in live.text and live.text.endswith("seconds 3")
     # Nothing of cisco-apps' is asked for again.
     for gone in ("CUCM Publisher", "AXL Version", "CUCM Certificate", "Administration Groups", "Time Zone", "Restart"):
-        assert gone not in text, gone
+        assert gone not in page.root.text, gone
 
 
 # ----- “Save” ---------------------------------------------------------------------------
 
 
 def test_only_what_changed_is_saved_and_it_applies_at_once(site, caplog):
-    unchanged = save(site)
-    assert unchanged.status_code == 303 and site.store.settings() == SET
-    box = status_box(shown(site))
-    assert "Update successful" in box and "Nothing changed." in box
-    saved = save(site, **{"phones-live-view-seconds": "5"})
-    assert saved.status_code == 303 and saved.headers["location"] == BASE + "/settings/remote"
+    assert save(site).status == [("info", texts.NO_CHANGE)] and site.store.settings() == SET
+    saved = save(site, phones_live_view_seconds="5")
+    assert saved.status == [("info", texts.UPDATED)]
     assert site.store.settings() == {"phones.live_view_seconds": 5}
     assert site.store.setting_info()["phones.live_view_seconds"][1] == "bjones"
-    assert "Settings saved (1): Cisco PRC uses them now." in status_box(shown(site))
     assert site.state.cfg.phones.live_view_seconds == 5  # the running service: no restart
     assert site.cucm.axl.queries == [] and site.asked == [] and site.phones == []  # nothing that needs CUCM
     assert any("bjones saved “Remote Control Settings”: phones.live_view_seconds = 5" in r.getMessage()
@@ -202,48 +159,129 @@ def test_only_what_changed_is_saved_and_it_applies_at_once(site, caplog):
 
 
 def test_values_are_checked_as_at_start_with_a_message_under_the_field(site):
-    for changes, message in (
-        ({"phones-live-view-seconds": "1"}, "A number of seconds from 2 to 60."),
-        ({"phones-live-view-seconds": "61"}, "A number of seconds from 2 to 60."),
-        ({"phones-live-view-seconds": "soon"}, "A number of seconds from 2 to 60."),
-        ({"phones-control-user": 'say "hi"'}, "Type the user ID of a CUCM user"),
-        ({"phones-control-user": "phone:dir"}, "Type the user ID of a CUCM user"),
-        ({"phones-control-user": "x" * 256}, "255 characters at most."),
+    seconds, account = "phones-live-view-seconds", "phones-control-user"
+    for name, typed, message in (
+        (seconds, "1", "Live View Refresh must be a value from 2 to 60 (inclusive)."),
+        (seconds, "61", "Live View Refresh must be a value from 2 to 60 (inclusive)."),
+        (seconds, "soon", "Live View Refresh - must be a number."),
+        (seconds, "", "Live View Refresh - is Required."),
+        (account, 'say "hi"', "Type the user ID of a CUCM user"),
+        (account, "phone:dir", "Type the user ID of a CUCM user"),
+        (account, "x" * 256, "Remote Control Account cannot contain more than 128 characters."),
     ):
-        response = save(site, **changes)
-        assert response.status_code == 400 and under_a_field(response, message), (changes, status_box(response))
-        assert "Nothing was saved." in status_box(response)
+        refused = save(site, **{name: typed})
+        assert refused.status_code == 400 and message in refused.problems[name], (typed, refused.problems)
+        assert said(refused).startswith("Update failed.") and message in said(refused) and refused.focus == name
+        tested = press(site, "Test Account", **{name: typed})  # checked before CUCM is asked
+        assert tested.status_code == 400 and message in said(tested) and "Update failed" not in said(tested)
     assert site.store.settings() == SET and site.cucm.axl.queries == [] and site.asked == []
 
 
-def test_a_setting_goes_back_to_its_default(site):
-    response = save(site, revert="phones.live_view_seconds")
-    assert response.status_code == 303 and site.store.settings() == {}
-    assert site.state.cfg.phones.live_view_seconds == 3
-    assert re.search(r"Live View Refresh \(seconds\) .*?Value: default", words(shown(site)))
+def test_a_form_without_one_of_the_fields_is_refused(site):
+    """A program's, or a page of another version: a field that is not there is never taken as an empty one."""
+    method, address, fields = shown(site).form()
+    for missing in ("phones-control-user", "phones-live-view-seconds", "password"):
+        data = {**dict(shown(site).form()[2]), "phones-live-view-seconds": "9"}
+        del data[missing]
+        response = site.client.post(f"{PATH}/save", data=data, headers=ORIGIN)
+        assert response.status_code == 400 and response.text == "The form is not complete.", missing
+    assert method == "post" and address == f"{BASE}/settings/remote/save" and dict(fields)["phones-control-user"] == ""
+    # Without the second password only: as two that differ.
+    data = {**dict(shown(site).form()[2]), "phones-control-user": REMOTE_USER, "password": REMOTE_SECRET}
+    del data["password-confirm"]
+    response = site.client.post(f"{PATH}/save", data=data, headers=ORIGIN)
+    assert response.status_code == 400 and texts.not_the_same(PASSWORD) in said(read(response)) and site.asked == []
+    assert site.store.settings() == SET
+
+
+def test_a_value_equal_to_its_default_leaves_the_database(site):
+    assert save(site, phones_live_view_seconds="3").status == [("info", texts.UPDATED)]
+    assert site.store.settings() == {} and site.state.cfg.phones.live_view_seconds == 3
+    assert shown(site).values["Live View Refresh"] == "3"
+
+
+def test_set_to_default_fills_the_page_and_saves_nothing(site):
+    assert remote(site).status == [("info", texts.UPDATED)]
+    before = site.store.settings()
+    page = press(site, "Set to Default", phones_live_view_seconds="50")
+    assert page.status_code == 200 and page.status == [("warning", texts.SUGGESTED)]
+    assert page.values["Live View Refresh"] == "3"
+    assert page.values["Remote Control Account"] == REMOTE_USER  # no suggested value: as it was
+    assert site.store.settings() == before and site.store.secret(REMOTE_PASSWORD) == REMOTE_SECRET
+    assert site.state.cfg.phones.live_view_seconds == 4 and len(site.asked) == 1  # nothing was sent to CUCM either
+    assert press(site, "Save", page).status == [("info", texts.UPDATED)]  # then "Save", from that page
+    assert site.store.settings() == {"phones.control_user": REMOTE_USER}
+    # What was typed in a field without a suggested value stays, even when it is wrong.
+    page = press(site, "Set to Default", phones_control_user="a:b", phones_live_view_seconds="soon")
+    assert page.status_code == 200 and page.problems == {}
+    assert (page.values["Remote Control Account"], page.values["Live View Refresh"]) == ("a:b", "3")
+    # A password that was typed is not on the page that comes back: it says so.
+    page = press(site, "Set to Default", password=OTHER_SECRET, password_confirm=OTHER_SECRET)
+    assert texts.NOT_KEPT in page.groups["Remote Control Account Information"].text and page.values[PASSWORD] == ""
 
 
 def test_a_page_saved_over_newer_settings_is_refused_with_the_fresh_values(site):
     page = shown(site)
-    site.store.set_settings({"phones.live_view_seconds": 9}, by="asmith")  # another admin, meanwhile
-    response = site.client.post("/ui/settings/remote/save",
-                                data={**form_of(page), "phones-live-view-seconds": "5"}, headers=ORIGIN)
-    assert response.status_code == 409
-    assert "These settings were changed meanwhile by asmith: nothing was saved." in status_box(response)
-    assert 'value="9"' in response.text and site.store.settings() == {"phones.live_view_seconds": 9}
-    assert save(site, **{"phones-live-view-seconds": "5"}).status_code == 303  # from the fresh page
+    site.store.set_settings({"phones.live_view_seconds": 9}, by="asmith")  # another administrator, meanwhile
+    refused = press(site, "Save", page, phones_live_view_seconds="5")
+    assert refused.status_code == 409
+    assert refused.status == [("error", texts.changed_meanwhile("This configuration"))]
+    assert refused.values["Live View Refresh"] == "9" and site.store.settings() == {"phones.live_view_seconds": 9}
+    assert press(site, "Save", refused, phones_live_view_seconds="5").status == [("info", texts.UPDATED)]  # the fresh page
+
+
+def test_a_value_put_back_to_its_default_meanwhile_names_nobody(site):
+    """It leaves no row in the database: whoever set the newest one that is left did not change the page."""
+    page = shown(site)
+    site.store.set_settings({"phones.live_view_seconds": None}, by="asmith")
+    refused = press(site, "Save", page, phones_live_view_seconds="5")
+    assert refused.status_code == 409 and SET_BY not in said(refused) and "another administrator" in said(refused)
+    assert site.store.settings() == {} and refused.values["Live View Refresh"] == "3"
+
+
+def test_a_password_changed_meanwhile_refuses_the_page_too(site):
+    page = shown(site)
+    site.store.set_settings({}, by="asmith", secrets={REMOTE_PASSWORD: OTHER_SECRET})
+    refused = press(site, "Save", page, phones_live_view_seconds="5")
+    assert refused.status_code == 409 and refused.status == [("error", texts.changed_meanwhile("This configuration"))]
+    assert site.store.settings() == SET and site.store.secret(REMOTE_PASSWORD) == OTHER_SECRET
+
+
+def test_two_saves_at_the_same_moment_do_not_mix(site, monkeypatch):
+    """The settings are read again right before they are written: a save that came in between wins."""
+    real = site.admin._remote_check
+
+    async def meanwhile(*args):
+        site.store.set_settings({"phones.live_view_seconds": 9}, by="asmith")
+        return await real(*args)
+
+    monkeypatch.setattr(site.admin, "_remote_check", meanwhile)
+    refused = remote(site)
+    assert refused.status_code == 409 and refused.status == [("error", texts.changed_meanwhile("This configuration"))]
+    assert site.store.settings() == {"phones.live_view_seconds": 9} and site.store.secret(REMOTE_PASSWORD) is None
+
+
+def test_a_database_that_cannot_be_written_is_said(site, monkeypatch):
+    def fails(*args, **kwargs):
+        raise settings.StoreError("disk full")
+
+    monkeypatch.setattr(site.store, "set_settings", fails)
+    refused = save(site, phones_live_view_seconds="5")
+    assert refused.status_code == 500 and refused.status == [("error", f"Update failed. {settings.NOT_WRITTEN}")]
+    assert refused.values["Live View Refresh"] == "5" and site.state.cfg.phones.live_view_seconds == 4
 
 
 def test_forms_need_a_session_their_origin_and_their_tokens(site):
-    data = {**form_of(shown(site)), "phones-live-view-seconds": "5"}
-    path = "/ui/settings/remote/save"
+    data = {**dict(shown(site).form()[2]), "phones-live-view-seconds": "5", "action": "save"}
+    path = f"{PATH}/save"
     assert site.client.post(path, data=data, headers={"Origin": "https://evil.example"}).status_code == 403
     assert site.client.post(path, data={**data, "csrf": "nope"}, headers=ORIGIN).status_code == 403
     assert site.client.post(path, data=data, headers=ORIGIN).status_code == 303
+    assert shown(site).status == [("info", texts.UPDATED)]
     resent = site.client.post(path, data=data, headers=ORIGIN)  # a double click
-    assert resent.status_code == 303 and "This form was already sent" in status_box(shown(site))
+    assert resent.status_code == 303 and shown(site).status == [("warning", texts.FORM_USED)]
     site.client.cookies.clear()
-    assert site.client.get("/ui/settings/remote").headers["location"] == LOGIN
+    assert site.client.get(PATH).headers["location"] == LOGIN
     assert site.client.post(path, data=data, headers=ORIGIN).headers["location"] == LOGIN
 
 
@@ -251,16 +289,15 @@ def test_only_pages_with_a_form_use_up_a_form_token(site):
     """Phone pages and lists, shown many times, never push out the token of a settings page still open in another tab."""
     page = shown(site)
     for _ in range(60):
-        assert site.client.get("/ui/about").status_code == 200
-    saved = site.client.post("/ui/settings/remote/save", data={**form_of(page), "phones-live-view-seconds": "5"},
-                             headers=ORIGIN)
-    assert saved.status_code == 303 and site.store.settings()["phones.live_view_seconds"] == 5
+        assert site.client.get("/ui/about").status_code == site.client.get("/ui/phones").status_code == 200
+    assert press(site, "Save", page, phones_live_view_seconds="5").status == [("info", texts.UPDATED)]
+    assert site.store.settings()["phones.live_view_seconds"] == 5
 
 
 def test_the_page_says_when_the_saved_settings_cannot_be_read(site):
     site.store.set_settings({"phones.live_view_seconds": 999})
     page = shown(site)
-    assert page.status_code == 200 and "do not give a valid configuration" in status_box(page)
+    assert page.status_code == 200 and page.status[0][0] == "warning" and "do not give a valid configuration" in said(page)
 
 
 def test_settings_that_cannot_be_applied_at_once_are_said_to_be_saved(site, monkeypatch):
@@ -268,9 +305,9 @@ def test_settings_that_cannot_be_applied_at_once_are_said_to_be_saved(site, monk
         raise settings.StoreError("disk full")
 
     monkeypatch.setattr(site.state, "apply_settings", fails)
-    assert save(site, **{"phones-live-view-seconds": "5"}).status_code == 303
-    box = status_box(shown(site))
-    assert "could not take these settings at once (disk full)" in box and "systemctl restart cisco-prc" in box
+    page = save(site, phones_live_view_seconds="5")
+    assert ("info", texts.UPDATED) in page.status
+    assert "could not take these settings at once (disk full)" in said(page) and "systemctl restart cisco-prc" in said(page)
     assert site.store.settings() == {"phones.live_view_seconds": 5}
 
 
@@ -279,15 +316,14 @@ def test_settings_that_cannot_be_applied_at_once_are_said_to_be_saved(site, monk
 
 def test_the_remote_account_is_tested_as_the_phones_check_it_then_saved_and_used(site):
     assert site.state.remote.client is None
-    saved = remote_save(site)
-    assert saved.status_code == 303, status_box(saved)
+    page = remote(site)
+    assert page.status == [("info", texts.UPDATED)]
     # Its password with one of its Controlled Devices, the first in order.
     assert site.asked == [(PUBLISHER, REMOTE_USER, REMOTE_SECRET, PHONE)]
     assert site.store.settings()["phones.control_user"] == REMOTE_USER
     assert site.store.secret(REMOTE_PASSWORD) == REMOTE_SECRET
-    page = shown(site)
-    box = status_box(page)
-    assert "New remote control account password saved" in box and "Password: set in the database" in words(page)
+    assert re.search(r"Set on \S+ \S+ \S+ by bjones\. Leave both fields empty to keep it\.",
+                     page.groups["Remote Control Account Information"].text)
     # At once: the next key goes with it.
     assert [p[:2] for p in site.phones] == [(REMOTE_USER, REMOTE_SECRET)] and site.state.remote.user == REMOTE_USER
     asyncio.run(site.state.remote.execute(PHONE, "192.0.2.50", ["Key:Soft1"], who="bjones"))
@@ -295,33 +331,102 @@ def test_the_remote_account_is_tested_as_the_phones_check_it_then_saved_and_used
 
 
 def test_test_account_saves_nothing(site):
-    tested = remote_save(site, action="test")
+    tested = remote(site, "Test Account", phones_live_view_seconds="7")
     assert tested.status_code == 200
-    assert f"CUCM accepts the remote control account {REMOTE_USER} and its password for {PHONE}" in status_box(tested)
-    assert "the account controls 2 devices" in status_box(tested) and "Nothing was saved." in status_box(tested)
+    assert tested.status == [
+        ("info", f"CUCM accepts the remote control account {REMOTE_USER} and its password for {PHONE}, as the phones will "
+                 "check it: the account controls 2 devices."), ("info", "Nothing was saved.")]
     assert site.store.settings() == SET and site.store.secret(REMOTE_PASSWORD) is None and site.phones == []
-    assert f'value="{REMOTE_USER}"' in tested.text  # what was typed, to save it now
+    assert tested.values["Remote Control Account"] == REMOTE_USER  # what was typed, to save it now
+    assert tested.values["Live View Refresh"] == "7" and tested.values[PASSWORD] == tested.values[CONFIRM] == ""
+    assert texts.NOT_KEPT in tested.groups["Remote Control Account Information"].text
 
 
 def test_the_password_is_write_only(site):
-    field = re.search(r'<input id="password"[^>]*>', shown(site).text).group(0)
-    assert 'type="password"' in field and "value=" not in field and 'autocomplete="new-password"' in field
-    refused = remote_save(site, **{"phones-live-view-seconds": "x"})  # refused for another field
-    assert refused.status_code == 400 and "The password typed was not kept" in words(refused) and site.asked == []
+    for page in (shown(site), remote(site, "Test Account"), remote(site, phones_live_view_seconds="x"), remote(site),
+                 remote(site, password_confirm="another"), press(site, "Set to Default", password=OTHER_SECRET)):
+        for name in ("password", "password-confirm"):
+            field = page.root.first("input", name=name).attrs
+            assert field["type"] == "password" and field.get("value", "") == "" and field["autocomplete"] == "new-password"
+    # (The fixture searches every page and every log record for the passwords.)
+
+
+def test_a_password_typed_with_another_mistake_is_not_sent_and_must_be_typed_again(site):
+    refused = remote(site, phones_live_view_seconds="x")
+    assert refused.status_code == 400 and site.asked == [] and site.cucm.axl.queries == []
+    assert texts.NOT_KEPT in refused.groups["Remote Control Account Information"].text
+
+
+@pytest.mark.parametrize("button", ["Save", "Test Account"])
+@pytest.mark.parametrize("typed, confirm", [(REMOTE_SECRET, OTHER_SECRET), (REMOTE_SECRET, ""), ("", REMOTE_SECRET),
+                                            (REMOTE_SECRET, REMOTE_SECRET.lower()), (REMOTE_SECRET, REMOTE_SECRET + " ")])
+def test_two_passwords_that_differ_are_neither_sent_nor_saved(site, button, typed, confirm):
+    refused = remote(site, button, password=typed, password_confirm=confirm)
+    assert refused.status_code == 400 and texts.not_the_same(PASSWORD) in said(refused)
+    assert texts.not_the_same(PASSWORD) in refused.problems["password"] and refused.focus == "password"
+    assert site.asked == [] and site.cucm.axl.queries == [] and site.store.refusals(0) == []
+    assert site.store.settings() == SET and site.store.secret(REMOTE_PASSWORD) is None
+
+
+def test_a_password_is_sent_and_saved_as_it_was_typed(site):
+    """Spaces at its ends, capitals, letters with accents: never cleaned nor cut."""
+    for typed in ("  two spaces  ", "é$%&<>'\"+=", "x" * 127):
+        assert remote(site, password=typed).status == [("info", texts.UPDATED)], typed
+        assert site.asked[-1][2] == typed and site.store.secret(REMOTE_PASSWORD) == typed
+    assert remote(site, password="y" * 201).status_code == 400 and len(site.asked) == 3  # refused, not cut
+    assert site.store.secret(REMOTE_PASSWORD) == "x" * 127
 
 
 def test_a_refused_password_is_not_saved_and_counted(site):
     site.authurl["answer"] = settings.authurl.UNAUTHORIZED
     for n in range(1, LIMIT + 1):
-        refused = remote_save(site)
-        assert refused.status_code == 400 and "CUCM refuses the remote control account" in status_box(refused)
-        assert f"Refusal {n} of {LIMIT}" in status_box(refused)
-    throttled = remote_save(site)
+        refused = remote(site)
+        assert refused.status_code == 400 and "CUCM refuses the remote control account" in said(refused)
+        assert f"Refusal {n} of {LIMIT}" in said(refused) and refused.focus == "password"
+    throttled = remote(site)
     assert throttled.status_code == 429 and len(site.asked) == LIMIT  # not sent
-    assert "refused the remote control account cisco-prc-remote 2 times in a row" in status_box(throttled)
+    assert "refused the remote control account cisco-prc-remote 2 times in a row" in said(throttled)
     assert site.store.secret(REMOTE_PASSWORD) is None
     # Kept in the database: a restart does not reset the count.
     assert [(u, c) for u, c, _ in site.store.refusals(0)] == [(REMOTE_USER, LIMIT)]
+
+
+def test_a_user_id_with_braces_is_a_user_id_like_another(site):
+    """The messages are templates: what is typed is never read as one."""
+    site.cucm.axl.answers["FROM applicationuser au"] = [{"pk": "1", "userid": "{remote} {0}"}]
+    site.authurl["answer"] = settings.authurl.UNAUTHORIZED
+    refused = remote(site, user="{remote} {0}")
+    assert refused.status_code == 400
+    assert "refuses the remote control account {remote} {0} for " in said(refused) and "Refusal 1 of 2" in said(refused)
+
+
+def test_a_user_id_that_cucm_cannot_be_asked_about_is_refused_at_once(site):
+    for user in ("a/b", "a\\b", "a:b"):
+        refused = remote(site, user=user)
+        assert refused.status_code == 400 and "without quotation marks, slashes" in said(refused), user
+    assert site.asked == [] and site.store.settings() == SET
+
+
+def test_saved_settings_that_cannot_be_used_are_shown_before_a_save_replaces_them(site):
+    """Values that make no valid configuration, written behind the running service."""
+    site.store.set_settings({"phones.control_user": "stored", "phones.live_view_seconds": 999}, by=SET_BY)
+    page = shown(site)
+    assert "the page shows the ones in service" in said(page) and page.values["Remote Control Account"] == ""
+    lost = page.groups[texts.UNUSABLE_LEGEND].text
+    assert "Remote Control Account(empty)stored" in lost and "Live View Refresh4999" in lost
+    assert save(site).status == [("info", texts.UPDATED)]  # with the values shown
+    assert site.store.settings() == SET and texts.UNUSABLE_LEGEND not in shown(site).groups
+
+
+def test_the_password_saved_goes_to_no_other_account_even_when_the_settings_cannot_be_used(site):
+    """The page then shows the account in service, not the one that the password was typed for."""
+    site.state.cfg = replace(site.state.cfg, phones=replace(site.state.cfg.phones, control_user="before"))
+    site.store.set_settings({"phones.control_user": "stored", "phones.live_view_seconds": 999}, by=SET_BY,
+                            secrets={settings.REMOTE_PASSWORD: "typed-for-stored"})
+    page = shown(site)
+    assert page.values["Remote Control Account"] == "before"
+    refused = save(site)
+    assert refused.status_code == 400 and settings.PASSWORD_AGAIN in said(refused) and site.asked == []
 
 
 def test_the_phones_refusals_count_for_the_test_too(site):
@@ -329,24 +434,24 @@ def test_the_phones_refusals_count_for_the_test_too(site):
     book = site.state.remote.book
     for _ in range(LIMIT):
         asyncio.run(book.refused(REMOTE_USER))
-    throttled = remote_save(site, action="test")
+    throttled = remote(site, "Test Account")
     assert throttled.status_code == 429 and site.asked == []
-    assert "2 times in a row (by this test or by the phones)" in status_box(throttled)
+    assert "2 times in a row (by this test or by the phones)" in said(throttled)
 
 
 def test_an_accepted_test_ends_the_count_and_the_pause_of_the_phones(site):
     """The account was locked, then unlocked in CUCM: "Test Account" shows it, and the phones are used again."""
-    assert remote_save(site).status_code == 303
-    remote, phones = site.state.remote, site.phones[0][2]
+    assert remote(site).status == [("info", texts.UPDATED)]
+    service, phones = site.state.remote, site.phones[0][2]
     phones.answer = PhoneRefused("HTTP 401")
     with pytest.raises(RemoteError):
-        asyncio.run(remote.screenshot(PHONE, "192.0.2.50"))
-    assert remote.retry_in() > 0 and remote.book.count(REMOTE_USER) == 1
-    assert remote_save(site, action="test", password=OTHER_SECRET).status_code == 200
-    assert remote.book.count(REMOTE_USER) == 0 and site.store.refusals(0) == []
-    assert remote.retry_in() > 0  # another password than the phones': it says nothing of theirs
-    assert remote_save(site, action="test", password="").status_code == 200
-    assert remote.retry_in() is None
+        asyncio.run(service.screenshot(PHONE, "192.0.2.50"))
+    assert service.retry_in() > 0 and service.book.count(REMOTE_USER) == 1
+    assert remote(site, "Test Account", password=OTHER_SECRET).status_code == 200
+    assert service.book.count(REMOTE_USER) == 0 and site.store.refusals(0) == []
+    assert service.retry_in() > 0  # another password than the phones': it says nothing of theirs
+    assert remote(site, "Test Account", password="").status_code == 200
+    assert service.retry_in() is None
 
 
 @pytest.mark.parametrize("axl, text", [
@@ -355,57 +460,60 @@ def test_an_accepted_test_ends_the_count_and_the_pause_of_the_phones(site):
 ])
 def test_an_account_that_controls_nothing_is_not_tested(site, axl, text):
     site.state.cucm.thing.axl = Axl(**axl)
-    refused = remote_save(site)
-    assert refused.status_code == 400 and text in status_box(refused) and site.asked == []
+    refused = remote(site)
+    assert refused.status_code == 400 and text in said(refused) and site.asked == []
+    assert text in refused.problems["phones-control-user"]
 
 
 def test_groups_are_a_warning(site):
     site.cucm.axl.answers["dirgroupmap"] = [{"groupname": "Standard CCM End Users"}]
-    assert remote_save(site).status_code == 303
-    assert "belongs to “Standard CCM End Users”" in status_box(shown(site))
+    for page in (remote(site, "Test Account"), remote(site)):
+        assert page.status[0][0] == "warning" and "belongs to “Standard CCM End Users”" in page.status[0][1]
+    assert ("info", texts.UPDATED) in page.status
 
 
 def test_the_remote_account_must_not_be_the_account_of_cisco_apps(site):
-    refused = remote_save(site, **{"phones-control-user": API_USER.upper()})
+    refused = remote(site, user=API_USER.upper())
     assert refused.status_code == 400 and site.asked == [] and site.cucm.axl.queries == []
-    assert under_a_field(refused, "The remote control account cannot be the CUCM account of this server's applications")
+    assert "The remote control account cannot be the CUCM account of this server's applications" in (
+        refused.problems["phones-control-user"])
     assert site.store.settings() == SET
 
 
 def test_a_saved_password_is_only_reused_for_the_same_account(site):
-    needed = remote_save(site, password="")
-    assert needed.status_code == 400 and under_a_field(needed, settings.PASSWORD_NEEDED)
-    assert remote_save(site).status_code == 303
+    needed = remote(site, password="")
+    assert needed.status_code == 400 and settings.PASSWORD_NEEDED in needed.problems["password"]
+    assert remote(site).status == [("info", texts.UPDATED)]
     # The same account, the password not typed again: the saved one is tested.
-    again = remote_save(site, password="", action="test")
+    again = remote(site, "Test Account", password="")
     assert again.status_code == 200 and site.asked[-1][2] == REMOTE_SECRET
     # Another account: its own password, never the saved one.
-    other = remote_save(site, password="", **{"phones-control-user": "another-remote"})
-    assert other.status_code == 400 and "type its password" in status_box(other)
-    alone = save(site, password=OTHER_SECRET, **{"phones-control-user": ""})
-    assert alone.status_code == 400 and under_a_field(alone, "the password is its own")
+    other = remote(site, user="another-remote", password="")
+    assert other.status_code == 400 and "type its password" in said(other)
+    alone = save(site, phones_control_user="", password=OTHER_SECRET, password_confirm=OTHER_SECRET)
+    assert alone.status_code == 400 and "the password is its own" in alone.problems["phones-control-user"]
     assert len(site.asked) == 2
 
 
 def test_remote_control_is_turned_off_by_an_empty_account(site):
-    assert remote_save(site).status_code == 303
-    off = save(site, **{"phones-control-user": ""})
-    assert off.status_code == 303 and len(site.asked) == 1  # nothing to test
-    assert site.state.remote.client is None and "phones.control_user" in site.store.settings()
-    # Set again without its password: the saved one is not sent for an account typed again.
+    assert remote(site).status == [("info", texts.UPDATED)]
+    off = save(site, phones_control_user="")
+    assert ("info", texts.UPDATED) in off.status and len(site.asked) == 1  # nothing to test
+    assert site.state.remote.client is None and site.state.cfg.phones.control_user == ""
+    assert "phones.control_user" not in site.store.settings()  # empty is its default
     assert site.state.remote.why != NO_PASSWORD
 
 
 def test_the_authentication_service_unreachable_is_said(site):
     site.authurl["answer"] = settings.authurl.AuthUrlError("cucm: refused", delivered=False)
-    refused = remote_save(site)
-    assert refused.status_code == 400 and "cannot ask CUCM's authentication service" in status_box(refused)
-    assert f"https://{PUBLISHER}:8443/ccmcip/authenticate.jsp" in status_box(refused)
+    refused = remote(site)
+    assert refused.status_code == 400 and "cannot ask CUCM's authentication service" in said(refused)
+    assert f"https://{PUBLISHER}:8443/ccmcip/authenticate.jsp" in said(refused)
     assert site.state.remote.book.count(REMOTE_USER) == 0  # never sent: not counted
     # Sent, and no answer: CUCM may have counted it, so it counts.
     site.authurl["answer"] = settings.authurl.AuthUrlError("cucm: read timeout", delivered=True)
-    lost = remote_save(site)
-    assert lost.status_code == 400 and "this test counts as a refusal" in status_box(lost)
+    lost = remote(site)
+    assert lost.status_code == 400 and "this test counts as a refusal" in said(lost)
     assert site.state.remote.book.count(REMOTE_USER) == 1
 
 
@@ -418,40 +526,41 @@ def test_the_account_is_not_tested_nor_saved_while_cucm_is_not_set_up(site):
 
     site.fake.set_cucm(publisher="")
     asyncio.run(take())
-    refused = remote_save(site)
+    refused = remote(site)
     assert refused.status_code == 503 and site.asked == [] and site.store.settings() == SET
-    assert "CUCM is not set up yet: set it up on Cisco Apps Administration" in status_box(refused)
-    assert save(site, **{"phones-live-view-seconds": "5"}).status_code == 303  # what needs no test is saved
+    assert "Update failed. CUCM is not set up yet: set it up on Cisco Apps Administration" in said(refused)
+    assert ("info", texts.UPDATED) in save(site, phones_live_view_seconds="5").status  # what needs no test is saved
     site.fake.set_cucm(publisher="other-pub.example.test")
     asyncio.run(take())
-    assert remote_save(site).status_code == 303 and site.asked[0][0] == "other-pub.example.test"  # the new one, live
+    assert remote(site).status == [("info", texts.UPDATED)]
+    assert site.asked[0][0] == "other-pub.example.test"  # the new one, live
 
 
-@pytest.mark.parametrize("exc, said", [
+@pytest.mark.parametrize("exc, why", [
     (soap.CucmAuthError("HTTP 401"), "CUCM refuses the account cisco-apps-api or its password"),
     (soap.CucmFault("no SELECT permission"), "refuses its reading of the phones (no SELECT permission)"),
     (httpx.ConnectError("connection refused"), f"cannot reach {PUBLISHER} on port 8443"),
 ])
-def test_what_keeps_cisco_prc_from_reading_the_account_is_said(site, exc, said):
+def test_what_keeps_cisco_prc_from_reading_the_account_is_said(site, exc, why):
     """cisco-apps' account, not the one on the page: no field is marked."""
     site.cucm.axl.fail = exc
-    refused = remote_save(site)
+    refused = remote(site)
     assert refused.status_code == 400 and site.asked == [] and site.store.settings() == SET
-    assert "Cisco PRC could not read the account cisco-prc-remote in CUCM." in status_box(refused)
-    assert said in status_box(refused) and not under_a_field(refused, said)
+    assert "Cisco PRC could not read the account cisco-prc-remote in CUCM." in said(refused)
+    assert why in said(refused) and refused.problems == {}
 
 
-def test_one_test_at_a_time_per_account(site, monkeypatch):
-    """Two admins testing the same account: the second one's password is not sent meanwhile."""
+def test_one_test_at_a_time_per_account(site):
+    """Two administrators testing the same account: the second one's password is not sent meanwhile."""
     site.admin._testing.add(REMOTE_USER)
-    busy = remote_save(site, action="test")
-    assert busy.status_code == 503 and settings.CHECK_BUSY in status_box(busy) and site.asked == []
+    busy = remote(site, "Test Account")
+    assert busy.status_code == 503 and busy.status == [("error", settings.CHECK_BUSY)] and site.asked == []
     site.admin._testing.clear()
-    assert remote_save(site, action="test").status_code == 200 and site.admin._testing == set()
+    assert remote(site, "Test Account").status_code == 200 and site.admin._testing == set()
 
 
 def test_a_test_that_lasts_goes_on_after_its_page(site, monkeypatch):
-    monkeypatch.setattr(views, "REFRESH_WAIT_SECONDS", 0.05)
+    monkeypatch.setattr(pages, "WAIT_SECONDS", 0.05)
     release = []
 
     async def slow(*args, **kwargs):
@@ -461,10 +570,10 @@ def test_a_test_that_lasts_goes_on_after_its_page(site, monkeypatch):
 
     monkeypatch.setattr(settings.authurl, "check", slow)
     with site.client:  # one event loop for the requests: the test goes on in it
-        page = remote_save(site, action="test")
-        assert page.status_code == 503 and settings.CHECK_SLOW in status_box(page)
-        again = remote_save(site, action="test")
-        assert again.status_code == 503 and settings.CHECK_BUSY in status_box(again)
+        page = remote(site, "Test Account")
+        assert page.status_code == 503 and page.status == [("error", settings.CHECK_SLOW)]
+        again = remote(site, "Test Account")
+        assert again.status_code == 503 and again.status == [("error", settings.CHECK_BUSY)]
         release.append(True)
         for _ in range(100):
             site.client.get("/ui/session")

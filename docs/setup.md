@@ -6,7 +6,7 @@ in their place.
 ## Before you begin
 
 - Cisco Apps is installed on the server and set up:
-  https://github.com/darkponay/cisco-apps, version 1.2.0 or later (its
+  https://github.com/darkponay/cisco-apps, version 1.3.0 or later (its
   [Set up](https://github.com/darkponay/cisco-apps/blob/main/docs/setup.md)).
 - The server reaches the CUCM publisher on TCP port 8443, and the phones on TCP port 80.
 - The phones are Cisco desk phones with the XML API: 78xx, 88xx, 79xx, 69xx, 89xx, 99xx.
@@ -21,7 +21,7 @@ in their place.
    `https://github.com/darkponay/cisco-prc`
 
 3. The page says what it found. Click **Install**, and wait for "Installation Status" to say "Installation successful:
-   Cisco Phone Remote Control 0.2.1 is installed and running." (with the version you install). You may leave the page
+   Cisco Phone Remote Control 0.3.0 is installed and running." (with the version you install). You may leave the page
    meanwhile: the installation goes on.
 
 The first installation restarts Apache: every application of the server is unreachable for a few seconds.
@@ -107,10 +107,10 @@ Good to know:
 1. Open `https://svc.example.net/`, choose "Cisco Phone Remote Control" in **Navigation**, and log in with your CUCM
    account. The About page opens.
 2. Open **System > Remote Control Settings**.
-3. **Remote Control Account**: `cisco-prc-remote`. **Remote Control Account Password**: its password.
+3. **Remote Control Account**: `cisco-prc-remote`. **Remote Control Account Password**: its password, typed again in
+   **Confirm Remote Control Account Password**.
 4. Click **Save**. Cisco PRC tests the account first, as the phones will check it. The Status box then says "Update
-   successful", "Settings saved (1): Cisco PRC uses them now." and "New remote control account password saved (it will
-   never be shown)."
+   successful", and the page says when the password was set, and by whom. The password itself is never shown.
 
 If the test fails, nothing is saved, and the page says why: see
 [Troubleshoot](troubleshoot.md#the-remote-control-account).

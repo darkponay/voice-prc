@@ -68,5 +68,5 @@ The pages have their own help: **Help > Contents**, and **Help > This Page**.
 
 ## Status
 
-> Cisco PRC 0.2.1. It was installed on a Debian 13 server. Its screens and its keys were tested with simulated phones
+> Cisco PRC 0.3.0. It was installed on a Debian 13 server. Its screens and its keys were tested with simulated phones
 > only: see [what was not tested](docs/develop.md#not-tested).

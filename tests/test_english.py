@@ -13,9 +13,6 @@ from pathlib import Path
 import jinja2
 from jinja2 import nodes
 
-from ciscoprc.plural import plural
-from ciscoprc.web.onlinehelp import HELP_DIR
-
 SRC = Path(__file__).resolve().parents[1] / "src" / "ciscoprc"
 TEMPLATES = SRC / "web" / "templates"
 # What the translation layer marked texts with, in the code and the templates.
@@ -36,7 +33,7 @@ def test_the_translation_layer_is_gone():
 def test_the_online_help_is_in_english_only():
     # One language: the topics are help/<topic>.html, with no folder per language (no en, fr, de or es).
     # The folder's contents: tests/test_help.py (test_every_topic_is_a_template_of_help).
-    assert HELP_DIR == "help"
+    assert not [p.name for p in (TEMPLATES / "help").iterdir() if p.is_dir()]
 
 
 def called(tree: ast.AST) -> list[tuple[str, int]]:
@@ -80,8 +77,3 @@ def test_only_the_end_user_texts_come_in_other_languages():
     assert found == []
     # The check sees a table of texts by language.
     assert text_tables(ast.parse('TEXTS = {"en": {"subject": "Voice message"}, "fr": {"subject": "Message vocal"}}'))
-
-
-def test_english_plurals():
-    assert [plural("{n} entry", "{n} entries", n).format(n=n) for n in (0, 1, 2)] == [
-        "0 entries", "1 entry", "2 entries"]

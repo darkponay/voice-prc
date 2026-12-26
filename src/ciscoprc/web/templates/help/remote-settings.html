@@ -1,7 +1,6 @@
 <h2>Remote Control Settings</h2>
 <p>System > Remote Control Settings sets the account with which Cisco PRC reaches the phones, and how often the
-live view reads a screen. Save writes only what you changed, and Cisco PRC uses it at once (see
-<a href="{{ help_url }}/settings-pages">Settings of Cisco PRC</a>). A phone's page already open keeps its live view's
+live view reads a screen. Cisco PRC uses what you save at once. A phone's page already open keeps its live view's
 interval until it is loaded again.</p>
 
 <h3>The remote control account</h3>
@@ -17,16 +16,9 @@ Create, in Cisco Unified CM Administration, a dedicated account for Cisco PRC:</
   <li>with a credential policy whose password does not expire, or keep Cisco PRC's copy up to date.</li>
 </ul>
 
+{%- import "ciscoapps/fields.html" as kit with context %}
 <h3>Fields</h3>
-<dl>
-  <dt>Remote Control Account</dt>
-  <dd>That account's user ID. Empty: remote control is off (the phones are still listed).</dd>
-  <dt>Remote Control Account Password</dt>
-  <dd>Its password. Leave the field empty to keep the saved one; a new password is tested before it is saved,
-    and it is never shown again. For another account, type it again.</dd>
-  <dt>Live View Refresh (seconds)</dt>
-  <dd>How often the live view reads a phone's screen (2 to 60, 3 by default).</dd>
-</dl>
+{{ kit.descriptions(fields) }}
 
 <h3>Buttons</h3>
 <dl>
@@ -36,9 +28,15 @@ Create, in Cisco Unified CM Administration, a dedicated account for Cisco PRC:</
     service (https://publisher:8443/ccmcip/authenticate.jsp) whether it may control one of its Controlled
     Devices. Nothing is saved if it does not work. A warning lists the access control groups the account belongs
     to, if any.</dd>
+  <dt>Set to Default</dt>
+  <dd>Puts the suggested value of the live view on the page. The account and its password stay as they are. Nothing is
+    saved before Save.</dd>
   <dt>Test Account</dt>
-  <dd>Runs the same test with the values on the page, and saves nothing.</dd>
+  <dd>Runs the same test with the account and the password on the page (the saved password when both fields are empty),
+    and saves nothing. The Status box shows the result.</dd>
 </dl>
+<p>Only when the settings in the database are not valid, the fields show the values in use, and the list Saved Settings
+That Cannot Be Used the saved ones. Save replaces the saved values with those of the page.</p>
 <p>CUCM counts a wrong password as a failed logon of the account. Cisco PRC counts the refusals of the account
 together, whatever sent the password (this test, the phones, the command line), and keeps the count across
 restarts: after 2 refusals in a row, it sends nothing with the account until 30 minutes pass without one: neither to the

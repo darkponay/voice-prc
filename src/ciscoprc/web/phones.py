@@ -1,4 +1,4 @@
-"""Device > Phone: the desk phones, and each one's Remote Control page (a mixin of AdminViews).
+"""Device > Phone: the desk phones, and each one's Remote Control page (a part of AdminViews).
 
     GET  /ui/phones                    “Find and List Phones”: every desk phone of CUCM, its registration
                                        and whether the remote control account controls it
@@ -30,14 +30,20 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import dataclasses
 import hashlib
 import logging
 import time
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from importlib import resources
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
+from urllib.parse import quote
 
+from ciscoapps_client import texts
+from ciscoapps_client.forms import Cell, Fact, Group
+from ciscoapps_client.lists import Column, ListRow, listing
+from ciscoapps_client.pages import VIOLATION, Button
 from ciscoapps_client.web import CSRF_HEADER, SMALL_BODY
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
@@ -45,11 +51,8 @@ from starlette.routing import Route
 
 from ciscoprc.cucm.phones import Phone
 from ciscoprc.phone import keys as phone_keys
-from ciscoprc.plural import plural
 from ciscoprc.remote import SETTLE_SECONDS, RemoteError, Screen, not_done
 from ciscoprc.server import account_off
-from ciscoprc.web import findlist
-from ciscoprc.web.findlist import SEARCH_OPS, matches, text_key
 
 if TYPE_CHECKING:
     from ciscoapps_client import Session
@@ -65,23 +68,32 @@ PHONES_NOT_READ = ("Reading the phones in CUCM fails ({tries}). {text} Cisco PRC
 REGISTRATIONS_NOT_READ = ("Reading in CUCM where the phones are registered fails ({tries}). {text} Cisco PRC tries again "
                           "every 30 seconds; its log says more (journalctl -u cisco-prc).")
 SCREEN_WAIT_SECONDS = 15  # the page waits this long for the phone's screen (an older phone takes a few seconds)
+RELOAD_WAIT_SECONDS = 8  # and this long for CUCM, when it reads the phones again
 JSON_ACCEPT = "application/json"  # remote.js's requests ask for JSON; a plain form gets a redirect
 NUMBER_MAX = 64
 
-# “Find and List Phones”: its search fields and its columns' sorts.
-PHONE_FIELDS = {
-    "name": "Device Name",
-    "description": "Description",
-    "number": "Directory Number",
-    "model": "Device Type",
-    "pool": "Device Pool",
-    "owner": "Owner User ID",
-    "ip": "IP Address",
-}
+COLUMNS = (
+    Column("name", "Device Name(Line)"),
+    Column("description", "Description"),
+    Column("model", "Device Type"),
+    Column("pool", "Device Pool"),
+    Column("numbers", "Directory Numbers"),
+    Column("status", "Status"),
+    Column("ip", "IPv4 Address"),
+    Column("control", "Remote Control"),
+)
+SEARCH = ("name", "description", "number", "model", "pool", "owner", "ip")
+SEARCH_WORDS = {"name": "Device Name", "number": "Directory Number", "owner": "Owner User ID", "ip": "IP Address"}
 
 # What the pages say.
 NOT_READ = "The phones have not been read in CUCM yet: try again in a moment."
+NOT_READ_YET = "The phones have not been read in CUCM yet: refresh the page in a moment."  # on the list itself
+READ_ON = "Phones read in CUCM on {when}"
+NOT_REGISTERED_YET = "Where the phones are registered has not been read yet: refresh the page in a moment."
+NO_PHONE = "No desk phone in CUCM."
+NO_PHONE_YET = "No phone read yet."
 NOT_IN_CUCM = "This phone is not in CUCM (or no longer is)."
+GONE = "This phone is not in CUCM (or no longer is), as Cisco PRC last read it."
 NOT_CONTROLLED = ("The remote control account {user} does not control {name}: in Cisco Unified CM Administration, add "
                   "{name} to its Controlled Devices (see the documentation, “CUCM setup”). Cisco PRC reads them "
                   "again every 5 minutes.")
@@ -115,12 +127,17 @@ def _registration_text(reg: Registration | None) -> str:
     return reg.status + (f" with {reg.node}" if reg.node and reg.registered else "")
 
 
+def _lines(cells: list[Cell]) -> Any:
+    """Several texts of one cell, one under the other."""
+    return dataclasses.replace(cells[0], more=tuple(cells[1:])) if cells else ""
+
+
 def _data_uri(png: bytes) -> str:
     return "data:image/png;base64," + base64.b64encode(png).decode("ascii")
 
 
 class PhonePages:
-    """“Find and List Phones” and “Phone Remote Control” (a mixin of AdminViews)."""
+    """“Find and List Phones” and “Phone Remote Control” (a part of AdminViews)."""
 
     def _load_remote_js(self) -> None:
         self._remote_js = resources.files("ciscoprc.web").joinpath("static/remote.js").read_bytes()
@@ -143,44 +160,47 @@ class PhonePages:
 
     # ----- the list ------------------------------------------------------------------------
 
-    def _phone_values(self, phone: Phone, field: str) -> list[str]:
-        if field == "description":
-            return [phone.description]
-        if field == "number":
+    def _phone_values(self) -> tuple[dict, dict]:
+        """What the list searches and sorts by: the texts of a phone, and the sort keys that are no text."""
+        state, inventory = self.state, self.state.inventory
+
+        def ips(phone: Phone) -> tuple[str, ...]:
+            reg = state.registration(phone.name)
+            return tuple(reg.ips) if reg is not None else ()
+
+        def numbers(phone: Phone) -> list[str]:
             return [line.dn for line in phone.lines]
-        if field == "model":
-            return [phone.model]
-        if field == "pool":
-            return [phone.pool]
-        if field == "owner":
-            return [phone.owner]
-        if field == "ip":
-            reg = self.state.registration(phone.name)
-            return list(reg.ips) if reg is not None else []
-        return [phone.name]
 
-    def _phone_sorts(self) -> dict:
-        state = self.state
-        inventory = state.inventory
-
-        def status(phone: Phone):
+        def status(phone: Phone) -> tuple[int, str]:
             reg = state.registration(phone.name)
             return (0 if reg is not None and reg.registered else 1, _registration_text(reg).casefold())
 
-        def ip(phone: Phone):
-            reg = state.registration(phone.name)
-            return text_key(reg.ips[0] if reg is not None and reg.ips else "")
-
         return {
-            "name": lambda p: p.key,
-            "description": lambda p: text_key(p.description),
-            "model": lambda p: text_key(p.model),
-            "pool": lambda p: text_key(p.pool),
-            "numbers": lambda p: text_key(p.numbers),
+            "name": lambda p: p.name,
+            "description": lambda p: p.description,
+            "number": numbers,
+            "numbers": numbers,
+            "model": lambda p: p.model,
+            "pool": lambda p: p.pool,
+            "owner": lambda p: p.owner,
+            "ip": ips,
+        }, {
             "status": status,
-            "ip": ip,
             "control": lambda p: 0 if inventory is not None and inventory.controls(p.name) else 1,
         }
+
+    def _phone_row(self, phone: Phone) -> ListRow:
+        reg = self.state.registration(phone.name)
+        return ListRow([
+            Cell(phone.name, to=f"{PHONES_PATH}/{quote(phone.name, safe='')}"),
+            phone.description,
+            phone.model,
+            phone.pool,
+            _lines([Cell(line.dn, icon="line") for line in phone.lines]),
+            _registration_text(reg),
+            ", ".join(reg.ips) if reg is not None else "",
+            "Controlled" if self.state.inventory.controls(phone.name) else "Not controlled",
+        ])
 
     async def phones(self, request: Request) -> Response:
         """“Find and List Phones”: the desk phones as Cisco PRC last read them (CUCM, RisPort70)."""
@@ -190,35 +210,30 @@ class PhonePages:
         state = self.state
         inventory = state.inventory
         listed = sorted(inventory.phones.values(), key=lambda p: p.key) if inventory is not None else []
-        sorts = self._phone_sorts()
-        found = findlist.listing(request.query_params, session.lists, "phones", path=PHONES_PATH, fields=PHONE_FIELDS,
-                                 default_field="name", sorts=sorts, default_sort="name")
-        shown = found.show(listed, lambda p: matches(self._phone_values(p, found.field), found.op, found.query), sorts)
+        found = listing(request.query_params, session.lists, "phones", path=PHONES_PATH, columns=COLUMNS, search=SEARCH,
+                        words=SEARCH_WORDS)
+        shown = found.show(listed, *self._phone_values())
+        read_at = self._read_at(state.phones_age())
+        messages = [*found.result]
+        if read_at is not None:
+            messages.append(("info", READ_ON.format(when=self.when(read_at))))
+            if listed and state.registrations_at is None and not (state.jobs.get("registrations") or {}).get("error"):
+                messages.append(("warning", NOT_REGISTERED_YET))
+        elif self._reading():
+            messages.append(("warning", NOT_READ_YET))
         # Why the phones are not read, or no longer: said, not "in a moment" forever.
-        notes = [*self._failing("phones", PHONES_NOT_READ), *self._failing("registrations", REGISTRATIONS_NOT_READ)]
+        messages += [*self._failing("phones", PHONES_NOT_READ), *self._failing("registrations", REGISTRATIONS_NOT_READ)]
         if inventory is not None:
             problem = self._account_off()
             if problem:
-                notes.append(("warning", problem))
+                messages.append(("warning", problem))
         paused = state.remote.retry_in()
         if paused:
-            notes.append(("error", state.remote.paused_text(paused)))
-        return self._render(
-            "phones.html",
-            session,
-            title="Find and List Phones",
-            phones=[(p, state.registration(p.name), inventory.controls(p.name)) for p in shown],
-            listed=len(listed),
-            listing=found,
-            fields=PHONE_FIELDS,
-            ops=SEARCH_OPS,
-            notes=notes,
-            reading=self._reading(),
-            read_at=self._read_at(state.phones_age()),
-            registrations_at=self._read_at(state.registrations_age()),
-            account=state.cfg.phones.control_user,
-            controlled=inventory.controlled_phones if inventory is not None else 0,
-        )
+            messages.append(("error", state.remote.paused_text(paused)))
+        return self.page(
+            "ciscoapps/findlist.html", session, title="Find and List Phones", topic="phones", messages=messages,
+            listing=found, rows=[self._phone_row(phone) for phone in shown], name="Phone",
+            empty=NO_PHONE_YET if inventory is None else NO_PHONE)
 
     def _failing(self, job: str, text: str) -> list[tuple[str, str]]:
         """What to say of a job (server.State.jobs) whose last read of CUCM failed. A refused password is said on
@@ -227,7 +242,7 @@ class PhonePages:
         if not status.get("error") or status.get("paused"):
             return []
         tries = status.get("failures") or 1
-        return [("error", text.format(text=status["text"], tries=plural("{n} try", "{n} tries", tries).format(n=tries)))]
+        return [("error", text.format(text=status["text"], tries=f"{tries} {texts.plural('try', 'tries', tries)}"))]
 
     def _reading(self) -> bool:
         """The phones are not read yet, and will be in a moment: nothing keeps Cisco PRC from it."""
@@ -245,7 +260,7 @@ class PhonePages:
 
     # ----- one phone -----------------------------------------------------------------------
 
-    async def _target(self, name: str) -> Target | None:
+    async def _target(self, session: Session, name: str) -> Target | None:
         """The phone named in the address, and whether requests may go to it; None: not a desk
         phone of CUCM. A phone not found, or not controlled yet, makes Cisco PRC read the phones
         again (at most every 30 seconds): it may have been added a moment ago."""
@@ -255,7 +270,7 @@ class PhonePages:
             return None
         phone = inventory.get(name)
         if phone is None or not inventory.controls(phone.name):
-            await self._bounded_quiet(state.reload_phones(), 8)
+            await self.bounded(session, state.reload_phones(), seconds=RELOAD_WAIT_SECONDS)
             inventory = state.inventory
             phone = None if inventory is None else inventory.get(name)  # None: another CUCM was set meanwhile
             if phone is None:
@@ -275,92 +290,87 @@ class PhonePages:
             return Target(phone, reg, None, state.remote.why, 503)
         return Target(phone, reg, reg.ips[0], None, 200)
 
-    async def _bounded_quiet(self, work, wait: float) -> None:
-        """Wait for a background read at most `wait` seconds; it goes on after that."""
-        task = asyncio.ensure_future(work)
-        self._cucm_tasks.add(task)
-        task.add_done_callback(self._cucm_tasks.discard)
-        try:
-            await asyncio.wait_for(asyncio.shield(task), wait)
-        except TimeoutError:
-            pass
-
-    async def _screen(self, target: Target, wait: float) -> tuple[Screen | None, str | None]:
+    async def _screen(self, session: Session, target: Target) -> tuple[Screen | None, str]:
         """The phone's screen now, or (None, why not)."""
         if target.ip is None:
             return None, target.problem
 
-        async def take():
+        async def take() -> tuple[Screen | None, str]:
             try:
-                return await self.state.remote.screenshot(target.phone.name, target.ip)
+                return await self.state.remote.screenshot(target.phone.name, target.ip), ""
             except RemoteError as exc:
-                return exc
+                return None, str(exc)
 
-        task = asyncio.ensure_future(take())
-        self._cucm_tasks.add(task)
-        task.add_done_callback(self._cucm_tasks.discard)
-        try:
-            found = await asyncio.wait_for(asyncio.shield(task), wait)
-        except TimeoutError:
-            return None, SCREEN_SLOW.format(name=target.phone.name)
-        if isinstance(found, RemoteError):
-            return None, str(found)
-        return found, None
+        found = await self.bounded(session, take(), seconds=SCREEN_WAIT_SECONDS)
+        return found or (None, SCREEN_SLOW.format(name=target.phone.name))
 
     def _time(self, iso: str) -> str:
-        local = self._local(iso)
-        return str(iso) if local is None else f"{local[0]:%H:%M:%S} {local[1]}"
+        """"10:32:05 CET": the time of a screen, to the second, in the pages' time zone."""
+        moment = datetime.fromisoformat(iso).astimezone(self._zone())
+        return f"{moment:%H:%M:%S} {self.when(iso).rsplit(' ', 1)[-1]}"
 
-    async def _no_phone(self, session: Session, request: Request, *, wants_json: bool = False) -> Response:
+    def _no_phone(self, session: Session, *, wants_json: bool = False) -> Response:
         """_target found none: 404, unless the phones were not read yet (after a start, or with another CUCM)."""
         unread = self.state.inventory is None
         if wants_json:
             text = self._cucm_notice() or NOT_READ if unread else NOT_IN_CUCM
             return JSONResponse({"ok": False, "error": text, "text": text}, status_code=503 if unread else 404,
                                 headers=self._headers)
-        if not unread:
-            return await self._not_found(session, request)
-        if self._reading():  # else the list says why
-            session.flash.append(("warning", NOT_READ))
-        return self._redirect(PHONES_PATH)
+        if unread:
+            return self._redirect(PHONES_PATH)  # the list says why
+        return self.missing(session, title="Phone Remote Control", key="", related=[("phones", "Back To Find/List")],
+                            topic="phones", text=GONE)
 
     async def phone_page(self, request: Request) -> Response:
         """“Phone Remote Control”: the phone's facts, its screen as it is now and its keys."""
         session, refused = await self._guard(request, post=False)
         if refused is not None:
             return refused
-        target = await self._target(request.path_params["name"])
+        target = await self._target(session, request.path_params["name"])
         if target is None:
-            return await self._no_phone(session, request)
-        screen, problem = await self._screen(target, SCREEN_WAIT_SECONDS)
-        phone = target.phone
+            return self._no_phone(session)
+        screen, problem = await self._screen(session, target)
+        phone, path = target.phone, f"{PHONES_PATH}/{target.phone.name}"
         line_keys = [(line, phone_keys.KEYS.get(f"Line{line.index}")) for line in phone.lines]
-        return self._render(
-            "phone.html",
-            session,
-            title="Phone Remote Control",
+        return self.page(
+            "phone.html", session, title="Phone Remote Control", topic="remote-control",
+            related=[("phones", "Back To Find/List"), ("settings_remote", "Remote Control Settings")],
+            buttons=[Button("Refresh", "refresh", to=path, bottom=False)],
+            messages=[("error", problem)] if problem else [],
+            groups=[self._phone_facts(target)],
             phone=phone,
-            reg=target.registration,
-            registration=_registration_text(target.registration),
-            target=target,
-            problem=problem if target.problem is None else target.problem,
+            path=path,
             controllable=target.ip is not None,
-            screen=screen,
-            image=_data_uri(screen.picture.png) if screen is not None else None,
-            taken_at=self._time(screen.taken_at) if screen is not None else None,
+            picture=screen.picture if screen is not None else None,
+            image=_data_uri(screen.picture.png) if screen is not None else "",
+            taken_at=self._time(screen.taken_at) if screen is not None else "",
             softkeys=phone_keys.SOFTKEYS,
-            navpad=phone_keys.NAVIGATION,
+            navigation_keys=phone_keys.NAVIGATION,
             keypad=phone_keys.KEYPAD,
             features=phone_keys.FEATURES,
             call_keys=phone_keys.call_keys(phone.model),
             audio=phone_keys.AUDIO,
             line_keys=[(line, key) for line, key in line_keys if key is not None],
-            account=self.state.cfg.phones.control_user,
-            controls=target.controlled,
             live_seconds=self.state.cfg.phones.live_view_seconds,
             remote_js=f"{self.base}{REMOTE_SCRIPT}?v={self._remote_js_version}",
-            path=f"{PHONES_PATH}/{phone.name}",
         )
+
+    def _phone_facts(self, target: Target) -> Group:
+        phone, reg, account = target.phone, target.registration, self.state.cfg.phones.control_user
+        lines = _lines([Cell(f"{line.index}: {line.shown}{f' ({line.partition})' if line.partition else ''}", icon="line")
+                        for line in phone.lines])
+        controls = "controls" if target.controlled else "does not control"
+        return Group("Phone Information", [
+            Fact("Device Name", phone.name),
+            Fact("Description", phone.description),
+            Fact("Device Type", phone.model),
+            Fact("Device Pool", phone.pool),
+            Fact("Owner User ID", phone.owner or "none"),
+            Fact("Lines", lines.text, icon=lines.icon, more=lines.more) if lines else Fact("Lines", "none"),
+            Fact("Status", _registration_text(reg)),
+            Fact("IP Address", ", ".join(reg.ips) if reg is not None and reg.ips else "none"),
+            Fact("Remote Control Account", f"{account} ({controls} {phone.name})" if account else "none"),
+        ])
 
     async def phone_screen(self, request: Request) -> Response:
         """The live view: the screen as a data: URI, in JSON. The session is checked but not
@@ -375,12 +385,12 @@ class PhonePages:
             return self._refused_json(request, refused)
         if not session.check_csrf(request.headers.get(CSRF_HEADER)):
             return JSONResponse({"stale": True}, status_code=409, headers=self._headers)
-        target = await self._target(request.path_params["name"])
+        target = await self._target(session, request.path_params["name"])
         if target is None:
-            return await self._no_phone(session, request, wants_json=True)
+            return self._no_phone(session, wants_json=True)
         if target.ip is None:
             return JSONResponse({"error": target.problem}, status_code=target.status, headers=self._headers)
-        screen, problem = await self._screen(target, SCREEN_WAIT_SECONDS)
+        screen, problem = await self._screen(session, target)
         if screen is None:
             return JSONResponse({"error": problem}, status_code=502, headers=self._headers)
         picture = screen.picture
@@ -406,14 +416,14 @@ class PhonePages:
         then remote.py. JSON for remote.js, else back to the page with what happened."""
         name = request.path_params["name"]
         wants_json = self._wants_json(request)
-        target = await self._target(name)
+        target = await self._target(session, name)
         if target is None:
-            return await self._no_phone(session, request, wants_json=wants_json)
+            return self._no_phone(session, wants_json=wants_json)
         back = f"{PHONES_PATH}/{target.phone.name}"
 
         def answer(status: int, text: str, kind: str) -> Response:
             if wants_json:
-                return JSONResponse({"ok": kind == "ok", "text": text}, status_code=status, headers=self._headers)
+                return JSONResponse({"ok": kind == "info", "text": text}, status_code=status, headers=self._headers)
             session.flash.append((kind, text))
             return self._redirect(back)
 
@@ -427,7 +437,7 @@ class PhonePages:
         if failed:
             return answer(200, f"{target.phone.name} did not do it: {failed}.", "warning")
         await asyncio.sleep(SETTLE_SECONDS)  # the phone redraws its screen: the next screenshot shows it
-        return answer(200, SENT.format(what=what, name=target.phone.name), "ok")
+        return answer(200, SENT.format(what=what, name=target.phone.name), "info")
 
     async def _key_form(self, request: Request) -> tuple[Session | None, dict[str, str], Response | None]:
         """The key or dial form, once checked as every form (the session, the Origin, its size, its CSRF token; not
@@ -437,12 +447,12 @@ class PhonePages:
             return None, {}, self._refused_json(request, refused) if self._wants_json(request) else refused
         length = request.headers.get("content-length")
         if length is None or not length.isdigit() or int(length) > 4096:
-            return None, {}, self._refuse(413, "Request too large.")
+            return None, {}, self.refusal(request, 413)
         form = await request.form(max_files=0, max_fields=4, max_part_size=256)
         if not session.check_csrf(str(form.get("csrf") or "")):
             if self._wants_json(request):  # as the live view
                 return None, {}, JSONResponse({"stale": True}, status_code=409, headers=self._headers)
-            return None, {}, self._refuse(403, "Form refused (expired page): reload the page and try again.")
+            return None, {}, self.refusal(request, 403, VIOLATION)
         return session, {k: str(v) for k, v in form.items()}, None
 
     async def phone_key(self, request: Request) -> Response:
@@ -452,7 +462,7 @@ class PhonePages:
             return refused
         key = phone_keys.KEYS.get(form.get("key", ""))
         if key is None:
-            return self._refuse(400, UNKNOWN_KEY)
+            return self.refusal(request, 400, UNKNOWN_KEY)
         return await self._send(request, session, [key.uri], f"“{key.title or key.label}”")
 
     async def phone_dial(self, request: Request) -> Response:

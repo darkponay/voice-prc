@@ -9,9 +9,9 @@ They are set on **System > Remote Control Settings**, kept in the database, and 
 
 | Field | Setting | Default | Values |
 |---|---|---|---|
-| Remote Control Account | `phones.control_user` | empty: remote control is off, the phones are still listed | the user ID of a CUCM user: 128 characters at most, without quotation marks, backslashes, `:` or control characters |
-| Remote Control Account Password | | not set | the password of this account. It is tested before it is saved, and never shown again |
-| Live View Refresh (seconds) | `phones.live_view_seconds` | 3 | 2 to 60 |
+| Remote Control Account | `phones.control_user` | empty: remote control is off, the phones are still listed | the user ID of a CUCM user: 128 characters at most, without quotation marks, slashes, `:` or control characters |
+| Remote Control Account Password | | not set | the password of this account, typed twice. It is tested before it is saved, and never shown again |
+| Live View Refresh | `phones.live_view_seconds` | 3 | 2 to 60 seconds |
 
 The connection to CUCM, the administrators and the time zone are Cisco Apps', the same for every application:
 **Navigation > Cisco Apps Administration**. Cisco PRC takes a change there within 30 seconds.
@@ -238,8 +238,8 @@ curl --unix-socket /run/cisco-prc/http.sock http://localhost/health
 
 Cisco Apps runs `deploy/install.sh`, as root. In this order:
 
-1. It stops before any change if the server does not run Debian 13, or if Cisco Apps is missing or older than level 7
-   (`cisco-apps-update --require 7`).
+1. It stops before any change if the server does not run Debian 13, or if Cisco Apps is missing or older than level 8
+   (`cisco-apps-update --require 8`).
 2. It creates the system user `cisco-prc`.
 3. It copies the code to `/opt/cisco-prc/src`. It installs Cisco Apps' library and Cisco PRC in `/opt/cisco-prc/venv`:
    their Python libraries come from PyPI. It links `/usr/local/bin/cisco-prc`.

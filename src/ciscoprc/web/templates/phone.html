@@ -1,67 +1,61 @@
-{% extends "base.html" %}
-{#- Phone Remote Control (Device > Phone > a phone): its screen as it was when the page loaded, and its
-    keys (web/phones.py). Without script, every key is a form button: the phone does it, and the page
-    comes back with the new screen. static/remote.js (allowed by the CSP at its exact address) sends the
-    same forms without reloading the page, and offers the live view. -#}
-{% macro keybutton(key, extra="") -%}
-<button type="submit" name="key" value="{{ key.name }}" class="key{{ extra }}"{% if key.title %} title="{{ key.title }}" aria-label="{{ key.title }}"{% endif %}{% if not controllable %} disabled{% endif %}>{{ key.label }}</button>
+{% extends "ciscoapps/page.html" %}
+{#- Phone Remote Control (Device > Phone > a phone): its screen as it was when the page loaded, and its keys (web/phones.py).
+    Without script, every key is a form button: the phone does it, and the page comes back with the new screen.
+    static/remote.js (allowed by the CSP at its exact address) sends the same forms without loading the page, and offers the
+    live view. `controllable`: a request may go to the phone; else the Status box says why not, and there is no key.
+    The two forms have no single-use token: pressing the same key twice is two presses. -#}
+{% import "ciscoapps/fields.html" as kit with context %}
+{% import "ciscoapps/buttons.html" as kit_buttons with context %}
+{% macro keybutton(key, place="") -%}
+<button type="submit" name="key" value="{{ key.name }}" class="key{{ place }}"{% if key.title %} title="{{ key.title }}" aria-label="{{ key.title }}"{% endif %}>{{ key.label }}</button>
+{%- endmacro %}
+{% macro keyrow(name, keys) %}
+    <div class="keyrow" role="group" aria-label="{{ name }}">
+      {%- for key in keys %}{{ keybutton(key) }}{% endfor %}
+    </div>
 {%- endmacro %}
 {% block head %}
 {%- if controllable %}
 <script src="{{ remote_js }}" defer></script>
 {%- endif %}
-{% endblock %}
-{% block related %}
-<form method="get" action="{{ base }}/go" class="jumpmenu">
-  <label for="related">Related Links:</label>
-  <select id="related" name="to">
-    <option value="phones" selected>Back To Find/List</option>
-    <option value="settings_remote">Remote Control Settings</option>
-  </select>
-  <button type="submit">Go</button>
-</form>
-{% endblock %}
+{%- endblock %}
 {% block toolbar %}
-<a class="tb-item" href="{{ base }}/phones"><span class="ci24 ci-back"></span>Back To Find/List</a>
-<a class="tb-item" href="{{ base }}{{ path }}" id="refresh"><span class="ci24 ci-refresh"></span>Refresh</a>
-{%- if controllable %}
-{#- The live view needs the script: hidden until static/remote.js shows it. #}
-<button type="button" class="tb-item" id="liveview" hidden><span class="ci24 ci-play"></span><span id="liveview-text">Start Live View</span></button>
-{%- endif %}
-{% endblock %}
-{% block status %}
-{% with flash = flash + ([("error", problem)] if problem else []) %}{% include "_status.html" %}{% endwith %}
-{% endblock %}
+<div class="toolbar">
+  {%- for b in buttons %}
+  {{ kit_buttons.draw(b, "toolbarLink", icon=true) }}
+  {%- endfor %}
+  {%- if controllable %}
+  {#- The live view needs the script: hidden until static/remote.js shows it. #}
+  <button type="button" id="liveview" class="toolbarLink" data-do="live-view" hidden><span class="toolbarIcon ci-start"></span><span id="liveview-text">Start Live View</span></button>
+  {%- endif %}
+</div>
+{%- endblock %}
 {% block content %}
 <div class="remote" id="remote" data-screen="{{ base }}{{ path }}/screen" data-csrf="{{ session.csrf }}"
      data-seconds="{{ live_seconds }}" data-login="{{ login_url }}">
-<fieldset class="phone-screen">
-  <legend>Phone Screen</legend>
+<fieldset>
+  <legend role="heading" aria-level="3">Phone Screen</legend>
   <div class="screen-frame">
-    <img id="screen" alt="The screen of {{ phone.name }}"{% if image %} src="{{ image }}" width="{{ screen.picture.width }}" height="{{ screen.picture.height }}"{% else %} hidden{% endif %}>
+    <img id="screen" alt="The screen of {{ phone.name }}"{% if image %} src="{{ image }}" width="{{ picture.width }}" height="{{ picture.height }}"{% else %} hidden{% endif %}>
     {%- if not image %}
     <div class="noscreen" id="noscreen">No screen to show.</div>
     {%- endif %}
   </div>
-  <p class="note" id="screen-at">{% if taken_at %}Taken at {{ taken_at }}{% if screen.picture.source != "PNG" %} (sent as {{ screen.picture.source }}){% endif %}.{% endif %}</p>
+  <p id="screen-at">{% if image %}Taken at {{ taken_at }}{% if picture.source != "PNG" %} (sent as {{ picture.source }}){% endif %}.{% endif %}</p>
   <p class="screen-error" id="screen-error" role="status" hidden></p>
 </fieldset>
-
-<fieldset class="phone-keys">
-  <legend>Keys</legend>
-  <form method="post" action="{{ base }}{{ path }}/key" id="keyform">
+{%- if controllable %}
+<div>
+<fieldset>
+  <legend role="heading" aria-level="3">Keys</legend>
+  <form method="post" action="{{ base }}{{ path }}/key" id="keyform" class="phone-keys">
     <input type="hidden" name="csrf" value="{{ session.csrf }}">
-    <div class="keyrow softkeys" role="group" aria-label="Softkeys">
-      {%- for key in softkeys %}{{ keybutton(key) }}{% endfor %}
-    </div>
+    {{- keyrow("Softkeys", softkeys) }}
     <div class="keyblock">
       <div class="navpad" role="group" aria-label="Navigation">
-        {{ keybutton(navpad[0], " nav-up") }}
-        {{ keybutton(navpad[1], " nav-left") }}
-        {{ keybutton(navpad[2], " nav-select") }}
-        {{ keybutton(navpad[3], " nav-right") }}
-        {{ keybutton(navpad[4], " nav-down") }}
-        {{ keybutton(navpad[5], " nav-back") }}
+        {%- for place in ("up", "left", "select", "right", "down", "back") %}
+        {{ keybutton(navigation_keys[loop.index0], " nav-" ~ place) }}
+        {%- endfor %}
       </div>
       <div class="keypad" role="group" aria-label="Keypad">
         {%- for key in keypad %}{{ keybutton(key) }}{% endfor %}
@@ -69,48 +63,31 @@
       {%- if line_keys %}
       <div class="lines" role="group" aria-label="Lines">
         {%- for line, key in line_keys %}
-        <button type="submit" name="key" value="{{ key.name }}" class="key line" title="{{ key.label }}: {{ line.dn }}{% if line.partition %} in {{ line.partition }}{% endif %}"{% if not controllable %} disabled{% endif %}><span class="ci20 ci-line"></span>{{ line.shown }}</button>
+        <button type="submit" name="key" value="{{ key.name }}" class="key" title="{{ key.label }}: {{ line.dn }}{% if line.partition %} in {{ line.partition }}{% endif %}"><span class="ci-line"></span> {{ line.shown }}</button>
         {%- endfor %}
       </div>
       {%- endif %}
     </div>
-    <div class="keyrow" role="group" aria-label="Features">
-      {%- for key in features %}{{ keybutton(key) }}{% endfor %}
-    </div>
-    <div class="keyrow" role="group" aria-label="Call">
-      {%- for key in call_keys %}{{ keybutton(key) }}{% endfor %}
-    </div>
-    <div class="keyrow" role="group" aria-label="Audio">
-      {%- for key in audio %}{{ keybutton(key) }}{% endfor %}
-    </div>
+    {{- keyrow("Features", features) }}
+    {{- keyrow("Call", call_keys) }}
+    {{- keyrow("Audio", audio) }}
   </form>
-  <p class="note">A key name the phone does not know is refused (the line under the screen says so; the Status box without JavaScript); a key the model lacks may be dropped without a word: the screen shows what happened. The phone does what a finger on it would: a call answered, made or ended here is a real call.</p>
+  <p>A call answered, made or ended here is a real call.</p>
 </fieldset>
-
 <fieldset>
-  <legend>Dial</legend>
-  <form method="post" action="{{ base }}{{ path }}/dial" id="dialform" class="dial">
+  <legend role="heading" aria-level="3">Dial</legend>
+  <form method="post" action="{{ base }}{{ path }}/dial" id="dialform">
     <input type="hidden" name="csrf" value="{{ session.csrf }}">
-    <label for="number">Number</label>
-    <input id="number" name="number" type="text" inputmode="tel" maxlength="64" size="20" autocomplete="off"{% if not controllable %} disabled{% endif %}>
-    <button type="submit" class="formbutton"{% if not controllable %} disabled{% endif %}>Dial</button>
+    <table class="content-form" role="presentation">
+      <tr>
+        <td><label for="number">Number</label></td>
+        <td><input id="number" name="number" type="text" inputmode="tel" maxlength="64" size="20" autocomplete="off"> <button type="submit" class="content-form-button">Dial</button></td>
+      </tr>
+    </table>
   </form>
-  <p class="note">The phone dials the number on its primary line, as CUCM would route it from there (digits, * and #, a + in front).</p>
 </fieldset>
 </div>
-
-<fieldset>
-  <legend>Phone Information</legend>
-  <table class="facts" role="presentation">
-    <tr><td>Device Name</td><td>{{ phone.name }}</td></tr>
-    <tr><td>Description</td><td>{{ phone.description }}</td></tr>
-    <tr><td>Device Type</td><td>{{ phone.model }}</td></tr>
-    <tr><td>Device Pool</td><td>{{ phone.pool }}</td></tr>
-    <tr><td>Owner User ID</td><td>{{ phone.owner or "none" }}</td></tr>
-    <tr><td>Lines</td><td>{% for line in phone.lines %}<span class="ci20 ci-line"></span>{{ line.index }}: {{ line.shown }}{% if line.partition %} <span class="note">({{ line.partition }})</span>{% endif %}{% if not loop.last %}<br>{% endif %}{% else %}none{% endfor %}</td></tr>
-    <tr><td>Status</td><td>{{ registration }}</td></tr>
-    <tr><td>IP Address</td><td>{% if reg is not none and reg.ips %}{{ reg.ips|join(", ") }}{% else %}none{% endif %}</td></tr>
-    <tr><td>Remote Control Account</td><td>{{ account or "none" }}{% if account %}{% if controls %} (controls {{ phone.name }}){% else %} (does not control {{ phone.name }}){% endif %}{% endif %}</td></tr>
-  </table>
-</fieldset>
+{%- endif %}
+</div>
+{{ kit.draw_groups(groups) }}
 {% endblock %}

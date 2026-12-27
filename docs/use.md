@@ -19,9 +19,14 @@ The **Status** box, at the top of each page, says what the last action did and w
 
 Every administrator may use every page, and control every phone that the remote control account controls.
 
+The pictures in these documents show made-up data, with simple icons in place of CUCM's.
+
 ## Find a phone
 
 1. Open **Device > Phone**. The list shows every desk phone of CUCM.
+
+   ![Find and List Phones: ten phones of three sites, one not registered, one unknown, two not controlled](images/phones.png)
+
 2. In **Find Phone where**, choose a field and a condition, type a text, then **Find**. The fields are Device Name,
    Description, Directory Number, Device Type, Device Pool, Owner User ID and IP Address. The condition is "begins with"
    at first: choose "contains" for a word inside a description.
@@ -33,7 +38,7 @@ Two columns say whether you can use a phone:
 
 | Column | Value | Meaning |
 |---|---|---|
-| **Status** | Registered, PartiallyRegistered | the phone is in service |
+| **Status** | Registered, PartiallyRegistered | the phone is in service. The name of its CUCM node follows: "Registered with cucm-sub" |
 | | UnRegistered, Rejected | the phone is not in service: PRC cannot reach it |
 | | Unknown | CUCM does not know where the phone is (it was not connected since CUCM started), or PRC could not read it for 15 minutes |
 | **Remote Control** | Controlled | the remote control account controls the phone: you can see its screen and press its keys |

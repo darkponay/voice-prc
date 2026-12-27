@@ -106,6 +106,9 @@ Good to know:
 2. Open **System > Remote Control Settings**.
 3. **Remote Control Account**: `voice-prc-remote`. **Remote Control Account Password**: its password, typed again in
    **Confirm Remote Control Account Password**.
+
+   ![Remote Control Settings: the account voice-prc-remote, and its password typed twice](images/remote-control-settings.png)
+
 4. Click **Save**. PRC tests the account first, as the phones will check it. The Status box then says "Update
    successful", and the page says when the password was set, and by whom. The password itself is never shown.
 

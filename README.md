@@ -12,6 +12,10 @@ from a web page: nobody walks to the phone.
 It is for the administrators of a Cisco Unified Communications Manager (CUCM) with Cisco desk phones. With it, they
 help a user, check a phone's settings, or try a feature on a phone that is far away.
 
+![Remote Control: the page of a Cisco 7965 during a call, with its screen on the left and its keys on the right](docs/images/phone.png)
+
+The phone's screen in this picture is the one of Cisco's Phone Guide for the 7965G and 7945G, © Cisco Systems, Inc.
+
 ## What it does
 
 - **The desk phones of CUCM in one list**: their lines, their registration, their IP address, and whether PRC may

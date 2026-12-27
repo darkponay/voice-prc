@@ -52,7 +52,7 @@ the heading when there is no sentence.
 | "The attempted action was a violation of security protocols and will not be allowed. ...", or "Form refused (expired page)." when you log out | The page was opened before your last login | Open the page again from the menu, then do it again |
 | "This form was already sent, or its page is too old: nothing was done again." | A double click, or a page left open for long | Look at the page as it is now, then do it again if needed |
 | "The rights cannot be checked: the list of administrators could not be read from CUCM for 15 minutes" | CUCM does not answer Voice Apps. Your session is still there | [Voice Apps' table on CUCM](https://github.com/darkponay/voice-apps/blob/main/docs/troubleshoot.md#cucm) |
-| "The requested page does not exist." | The address is not one of PRC's: an old bookmark, for example | "click here", on this page, opens the About page |
+| "The requested page does not exist." | The address is not one of PRC's: a mistyped one, for example | "click here", on this page, opens the About page |
 | "An error has occurred" | PRC made a mistake: its log says which one | `journalctl -u voice-prc -n 50 --no-pager`. Load the page again; if it stays, `systemctl restart voice-prc` |
 | "Not Found" at `/prc/` | `web.admin_base_url` is empty in `/etc/voice-prc/config.toml`: there are no pages then | [Set it](reference.md#configuration-file), then `systemctl restart voice-prc` |
 | Your password is refused, nobody can log in | The login page is Voice Apps' | [Its own table](https://github.com/darkponay/voice-apps/blob/main/docs/troubleshoot.md#nobody-can-log-in) |
@@ -76,8 +76,8 @@ configuration file, `sudo -u voice-prc voice-prc check` shows it too.
 
 After a correction: `systemctl restart voice-prc`.
 
-A warning `config.toml still sets ...`, or `config.toml still has a [cucm] section`, stops nothing. The setting is
-ignored: it is on the pages, or on Voice Apps Administration for what every application shares. Remove it from the file.
+A warning `config.toml ...: ignored, ... Remove it from config.toml` stops nothing. What it names has no effect in this
+file: it is set on the pages, or on Voice Apps Administration for what every application shares.
 
 ## PRC does not read CUCM
 

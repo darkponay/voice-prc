@@ -61,7 +61,7 @@ def site(tmp_path, monkeypatch, caplog):
     and CUCM's authentication service: what it was asked, and what it answers. Every response is kept, and searched for
     the passwords at the end."""
     caplog.set_level(logging.DEBUG)
-    fake = FakeVoiceApps("voice-prc", password=True)
+    fake = FakeVoiceApps("voice-prc", password=True, phones=True)
     cucm = FakeCucm(Axl(apps=[{"pk": "1", "userid": REMOTE_USER}],
                         app_devices=[{"devicename": "SEP00AA00000002"}, {"devicename": PHONE}]))
     phones = []  # the phones' clients: (user, password, FakePhones)
@@ -538,7 +538,7 @@ def test_the_account_is_not_tested_nor_saved_while_cucm_is_not_set_up(site):
 
 @pytest.mark.parametrize("exc, why", [
     (soap.CucmAuthError("HTTP 401"), "CUCM refuses the account voice-apps-api or its password"),
-    (soap.CucmFault("no SELECT permission"), "refuses its reading of the phones (no SELECT permission)"),
+    (soap.CucmFault("no SELECT permission"), "refuses PRC's reading of the remote control account (no SELECT permission)"),
     (httpx.ConnectError("connection refused"), f"cannot reach {PUBLISHER} on port 8443"),
 ])
 def test_what_keeps_voice_prc_from_reading_the_account_is_said(site, exc, why):

@@ -32,7 +32,7 @@ def browser(app, fake):
 @pytest.fixture
 def web(tmp_path):
     """(the browser, the state, the stand-in for voice-apps, the views)"""
-    fake = FakeVoiceApps("voice-prc", password=True)
+    fake = FakeVoiceApps("voice-prc", password=True, phones=True)
     state = make_state(tmp_path, fake=fake)
     admin = AdminViews(state)
     yield browser(create_app(state, run_jobs=False, admin=admin), fake), state, fake, admin

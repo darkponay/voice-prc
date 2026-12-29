@@ -20,21 +20,21 @@
 </ul>
 
 <h3>The CUCM account</h3>
-<p>PRC reads the phones with the CUCM account set on Voice Apps Administration. Besides what the other
-applications need, that account must have these roles in CUCM:</p>
+<p>Voice Apps reads the phones for PRC with the CUCM account set on Voice Apps Administration, and PRC checks the remote
+control account with it. Besides what the other applications need, that account must have these roles in CUCM:</p>
 <ul>
-  <li>"Standard AXL API Users" and "Standard AXL API Access": the phones, and what the remote control account controls.
+  <li>"Standard AXL API Users" and "Standard AXL API Access": the phones, who controls them, and the remote control account.
     "Standard AXL Read Only API Access" can take the place of the second one, unless CUCM then refuses the reading;</li>
-  <li>"Standard CCM Admin Users" and "Standard SERVICEABILITY Read Only": where each phone is registered (RisPort70).</li>
+  <li>"Standard CCM Admin Users" and "Standard SERVICEABILITY Read Only": where each phone is registered.</li>
 </ul>
-<p>When one is missing, Device > <a href="{{ help_url }}/phones">Phone</a> says which.</p>
+<p>When one is missing, Device > <a href="{{ help_url }}/phones">Phone</a> says what cannot be read.</p>
 
 <h3>When CUCM refuses the account's password</h3>
-<p>If the account is locked or its password changed in CUCM, PRC stops reading CUCM, says on every page when it
-will try again, and tries once every 35 minutes, longer than CUCM's lockout (30 minutes with its Default Credential
-Policy). The phones already read stay on the pages. Their screens and keys still work for 15 minutes, then stop until
-CUCM accepts the account again: PRC reads the phones' addresses with that account. After a password change, save
-the new password on Voice Apps Administration: PRC then uses it within 30 seconds.</p>
+<p>If the account is locked or its password changed in CUCM, PRC asks CUCM nothing more, says on every page when it may
+ask again, and tries once every 35 minutes at most, longer than CUCM's lockout (30 minutes with its Default Credential
+Policy). Voice Apps, which reads the phones with the same account, waits too. The phones already read stay on the pages.
+Their screens and keys still work for 15 minutes, then stop until CUCM says again where the phones are. After a password
+change, save the new password on Voice Apps Administration: PRC then uses it within 30 seconds.</p>
 
 <h3>Related Topics</h3>
 <ul>

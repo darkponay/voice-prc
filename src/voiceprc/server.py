@@ -1,38 +1,35 @@
 """The running service: data kept in memory, refreshed in the background, served over HTTP.
 
-Background jobs (the ones that read CUCM keep the last good data if a refresh fails; if CUCM
-refuses the account's password, they pause and soap.AuthGuard tries one request again every
-35 minutes, so the account is never locked by PRC):
-- settings:      what voice-apps shares with the applications of this host: CUCM's address and
-                 certificate, the CUCM account PRC reads it with, the time zone. The last
-                 ones are kept in the database, for a start without voice-apps
-- phones:        the desk phones and the remote control account's Controlled Devices, by AXL
-                 (cucm/phones.py, every PHONES_REFRESH_SECONDS; sooner on demand, see
-                 reload_phones)
-- registrations: where each phone is registered and its IP address, by RisPort70 (one query
-                 for all the phones, every REGISTRATIONS_SECONDS, once the phones are read)
+The phones, who controls them and where they are registered come from Voice Apps, which reads CUCM once for every
+application of the host (cucm/common.py). PRC keeps the last good data if a reading fails, and asks for a younger one:
+- the lists, every REST_AGE while nobody uses PRC (keep_phones), and when a page needs them younger than PAGE_AGE;
+- where the phones are registered, only when a page shows it (locate), and before anything is sent to a phone.
 
-Nothing needs a restart. When voice-apps' settings change (take_settings), new CUCM clients
-replace the old ones, which are closed at the end of the reads that use them (inuse.InUse), and
-the two jobs that read CUCM start again at once. The settings saved on the config page
-(apply_settings) do the same with the client that talks to the phones (remote.Remote.use).
+PRC asks CUCM itself (AXL) only about the remote control account (ask_account): when it is saved or tested
+(web/settings.py), after a phone refused it, and while CUCM says that it cannot be used. What CUCM says then counts more
+than older lists (_build). If CUCM refuses the password of voice-apps' account, soap.AuthGuard lets one request try again
+every 35 minutes, so that PRC never locks it.
 
-Until CUCM is set up on Voice Apps Administration, the two jobs that read it wait
-(cucm.clients.CucmNotSet) and the pages say why. A job that keeps failing is logged when it starts
-failing, when the failure changes, and then once an hour (LOG_REPEAT_SECONDS), never at every try.
+voice-apps' settings (CUCM's address and certificate, the CUCM account, the time zone) are taken when they change. The last
+ones are kept in the database, for a start without voice-apps.
+
+Nothing needs a restart. When voice-apps' settings change (take_settings), a new CUCM client replaces the old one, which is
+closed at the end of the reads that use it (inuse.InUse), and the phones are asked for again at once. The settings saved on
+the config page (apply_settings) do the same with the client that talks to the phones (remote.Remote.use).
 """
 
 from __future__ import annotations
 
 import asyncio
 import logging
+import math
 import time
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager, suppress
 from dataclasses import replace
 from typing import TYPE_CHECKING
 
-from voiceapps_client import VoiceApps, Settings
+from voiceapps_client import Refused, Settings, Unavailable, VoiceApps
 from starlette.applications import Starlette
 from starlette.exceptions import HTTPException
 from starlette.requests import Request
@@ -42,25 +39,12 @@ from starlette.routing import Route
 from voiceprc.config import Config
 from voiceprc.config import parse as parse_settings
 from voiceprc.cucm.clients import BAD_CERTIFICATE, CucmClients, CucmNotSet, Guards, connection, digest, missing
+from voiceprc.cucm.common import NAMES_PER_QUESTION, WAIT_SECONDS, CommonPhones
 from voiceprc.cucm.explain import explain
-from voiceprc.cucm.names import APPLICATION, END
-from voiceprc.cucm.phones import (
-    NO_ACCOUNT,
-    NOT_READ,
-    PHONES_REFRESH_SECONDS,
-    RELOAD_SECONDS,
-    Inventory,
-    account_kind,
-    account_problem,
-    controlled_devices,
-    load_inventory,
-)
-from voiceprc.cucm.risport import Registration
-from voiceprc.cucm.soap import AUTH_RETRY_SECONDS
+from voiceprc.cucm.phones import Account, Inventory, Registration, account_problem, read_account
 from voiceprc.inuse import InUse
 from voiceprc.phone.client import PhoneClient
 from voiceprc.remote import NOT_SET_UP, FailureBook, Remote
-from voiceprc.secrets import SecretRefused
 from voiceprc.store import Store
 
 if TYPE_CHECKING:
@@ -70,11 +54,17 @@ log = logging.getLogger(__name__)
 
 APP = "voice-prc"  # its name for voice-apps: its product file, system user and service
 REMOTE_PASSWORD = "remote_password"  # the secret: the remote control account's password (phones.control_user)
-RETRY_SECONDS = 30
-LOG_REPEAT_SECONDS = 3600  # a job failing the same way all along: logged again this often
-REGISTRATIONS_SECONDS = 60  # RisPort70: 15 queries a minute for the whole cluster; PRC uses 1
-# A registration older than this is not used to reach a phone (the phone may have moved since).
-REGISTRATION_MAX_AGE = 15 * 60
+# How old, in seconds, what Voice Apps read in CUCM may be, before it is asked to read again.
+REST_AGE = 15 * 60  # the lists, while nobody uses PRC
+PAGE_AGE = 5 * 60  # the lists, when a page shows them or a request goes to a phone
+NEW_AGE = 60  # the lists, for a phone that is not in them, or not controlled: Voice Apps reads them once a minute at most
+ADDRESS_AGE = 60  # where a phone is registered (for the whole list: per NAMES_PER_QUESTION phones)
+
+RETRY_SECONDS = 30  # keep_phones, after a reading that failed
+ASK_AGAIN_SECONDS = 10  # the pages do not wait for CUCM again so soon after it gave nothing younger
+
+NOT_GIVEN = ("Voice Apps does not give PRC the phones of CUCM ({reason}): on the server, Voice Apps must be at level 10 or "
+             "later, and cucm_phones must be true in /etc/voice-apps.d/voice-prc.toml.")
 
 # Why nothing is sent to the phones, whatever the phone (Remote.why).
 NO_PASSWORD = ("The remote control account's password is not set (System > Remote Control Settings): the screens and "
@@ -82,6 +72,8 @@ NO_PASSWORD = ("The remote control account's password is not set (System > Remot
 SAME_ACCOUNT = ("The remote control account, {user}, is also the CUCM account of this server's applications (Voice Apps "
                 "Administration): PRC sends nothing with it, because the phones receive its password in clear. "
                 "Set an account with no roles on System > Remote Control Settings.")
+UNKNOWN_ACCOUNT = ("PRC does not know the CUCM account of this server's applications (Voice Apps Administration), and cannot "
+                   "tell whether the remote control account is another one: it sends nothing to the phones.")
 
 
 def kept_settings(store: Store) -> Settings:
@@ -99,16 +91,18 @@ def remote_account(cfg: Config, store: Store, shared: Settings) -> tuple[str, st
     user = cfg.phones.control_user
     if not user:
         return "", "", NOT_SET_UP
+    if not shared.api_user:
+        return "", "", UNKNOWN_ACCOUNT
     if user.casefold() == shared.api_user.casefold():
         return "", "", SAME_ACCOUNT.format(user=user)
     password = store.secret(REMOTE_PASSWORD)
     return (user, password, "") if password else ("", "", NO_PASSWORD)
 
 
-def account_off(why: str, inventory: Inventory | None) -> str | None:
+def account_off(why: str, found: Inventory | Account | None) -> str | None:
     """Why no phone at all can be controlled: `why` nothing is sent (Remote.why, "" when it may be), or what is wrong
     with the account in CUCM. None: nothing."""
-    problem = account_problem(inventory) if inventory is not None else None
+    problem = account_problem(found) if found is not None else None
     if why in (NOT_SET_UP, NO_PASSWORD):  # what CUCM says of the account comes first, except for one never to be used
         return problem or why
     return why or problem
@@ -132,35 +126,28 @@ class State:
         self._make_clients = clients
         self._make_phones = phones
         self._changing = asyncio.Lock()  # one change of settings at a time
-        # The jobs that read CUCM, woken when the settings change: also during a pause.
-        self._wake = {"phones": asyncio.Event(), "registrations": asyncio.Event()}
-        # CUCM's clients; None: `cucm_missing` says why.
+        # CUCM's client; None: `cucm_missing` says why.
         self._guards = Guards()
         self.cucm, self.cucm_missing = self._new_clients()
-        self._connection = connection(self.shared) if self.shared.version else None  # what they are made of
+        self._connection = connection(self.shared) if self.shared.version else None  # what it is made of
         user, password, why = remote_account(cfg, store, self.shared)
         self._remote_key = digest(user, password)
         self.remote = Remote(self._make_phones(user, password) if user else None, why=why, book=FailureBook(store),
                              still_controls=self.still_controls)
-        # The phones (cucm/phones.py) and their registrations (RisPort70), as last read; None:
-        # never read yet. registrations: by phone, with when it was read (time.monotonic());
-        # registrations_at: when RisPort70 last answered.
-        self.inventory: Inventory | None = None
-        self._inventory_lock = asyncio.Lock()
-        self._inventory_tried_at = -float("inf")
-        self._inventory_read = asyncio.Event()  # set once the phones were read: the registrations follow
-        self.registrations: dict[str, tuple[Registration, float]] = {}
-        self.registrations_at: float | None = None
-        self._registration_problems: tuple[str, ...] = ()  # those of the last partial answer, logged once
-        self.jobs: dict[str, dict[str, object]] = {}
-        # A job failing (not a refused password, not a server that cannot serve): what it failed
-        # with, as (exception class, status), and when that was last logged (monotonic).
-        self._failing: dict[str, tuple[tuple[str, object], float]] = {}
+        self.common = CommonPhones(apps)  # what Voice Apps reads in CUCM
+        self.inventory: Inventory | None = None  # made of it (_build); None: not read yet
+        self._said: dict[str, Account] = {}  # what CUCM itself said of a remote control account, by its user ID
+        self.trouble: dict[str, str] = {}  # "phones", "addresses" -> why they are not read now ("": they are)
+        self._reading = asyncio.Lock()  # one reading of the lists at a time
+        self._wake = asyncio.Event()  # keep_phones: the settings changed
+        # By phone ("": all of them; None: the lists), when asking gave nothing younger (time.monotonic()).
+        self._missed: dict[str | None, float] = {}
+        self._rechecked_at = -float("inf")  # recheck_account's last question (time.monotonic())
 
     # ----- the settings, applied at once ----------------------------------
 
     def _new_clients(self) -> tuple[InUse[CucmClients] | None, str]:
-        """CUCM's clients with voice-apps' settings as they are now, or (None, why there are none)."""
+        """CUCM's client with voice-apps' settings as they are now, or (None, why there is none)."""
         why = missing(self.shared)
         if not why:
             try:
@@ -174,24 +161,24 @@ class State:
         same settings a second time change nothing."""
         async with self._changing:
             old, self.shared = self.shared, settings
+            if settings.publisher.casefold() != old.publisher.casefold():  # nothing of it is true of another CUCM
+                self._said.clear()
+                self.trouble.clear()
+            self._missed.clear()
+            self._build()
+            self._wake.set()
             if connection(settings) != self._connection:
-                await self._replace_clients(settings.publisher.casefold() != old.publisher.casefold())
+                await self._replace_clients()
             # voice-apps' account may be the remote control account now, or no longer.
             await self._replace_remote()
             await asyncio.to_thread(self.store.keep_shared_settings, settings.dump())
         log.info("voice-apps' settings: CUCM publisher %s, account %s, time zone %s", settings.publisher or "not set yet",
                  settings.api_user or "none", settings.timezone or "the server's")
 
-    async def _replace_clients(self, other_cucm: bool) -> None:
-        """New clients of CUCM, in one step for the pages and the jobs; the reads in progress end with the old ones."""
+    async def _replace_clients(self) -> None:
+        """A new client of CUCM, in one step for all who use it; the reads in progress end with the old one."""
         old, (self.cucm, self.cucm_missing) = self.cucm, self._new_clients()
         self._connection = connection(self.shared)
-        if other_cucm:  # nothing goes to an address that another CUCM gave
-            self.inventory = None
-            self._inventory_read.clear()
-            self.registrations, self.registrations_at = {}, None
-            self.jobs.clear()
-        self._wake_jobs()
         if old is not None:
             await old.retire()
 
@@ -200,14 +187,8 @@ class State:
         ones before then stay."""
         async with self._changing:
             fresh = parse_settings({}, self.cfg.path, await asyncio.to_thread(self.store.settings))
-            before = self.cfg.phones.control_user
             self.cfg = replace(self.cfg, phones=fresh.phones, origins=fresh.origins)
-            user = fresh.phones.control_user
-            if user != before and self.inventory is not None:
-                # Which phones it controls is read again; until then, none.
-                self.inventory = replace(self.inventory, account=user, kind=NOT_READ if user else NO_ACCOUNT,
-                                         controlled=frozenset())
-                self._wake_jobs("phones")
+            self._build()  # which phones this account controls: the page has just asked CUCM (told)
             await self._replace_remote()
 
     async def _replace_remote(self) -> None:
@@ -228,23 +209,24 @@ class State:
         if digest(user, password) == self._remote_key:
             self.remote.lift_pause()
 
-    def _wake_jobs(self, *names: str) -> None:
-        for name in names or self._wake:
-            self._wake[name].set()
-
     @asynccontextmanager
     async def cucm_in_use(self) -> AsyncIterator[CucmClients]:
-        """CUCM's clients for one read, from its start to its end: they are not closed meanwhile. Raises CucmNotSet."""
+        """CUCM's client for one read, from its start to its end: it is not closed meanwhile. Raises CucmNotSet."""
         if self.cucm is None:
             raise CucmNotSet(self.cucm_missing)
         async with self.cucm.use() as cucm:
             yield cucm
 
+    @property
+    def cucm_known(self) -> bool:
+        """Is there a CUCM whose phones Voice Apps may give?"""
+        return bool(self.shared.publisher)
+
     def cucm_retry_at(self) -> float | None:
-        """While CUCM refuses the password of voice-apps' account: when one request will try
-        again (time.time() scale). None when CUCM accepts it."""
+        """While PRC does not send the password of voice-apps' account, because CUCM refused it: until when
+        (time.time() scale). None otherwise: the next question to CUCM tells."""
         retry_in = None if self.cucm is None else self.cucm.thing.guard.retry_in()
-        return None if retry_in is None else time.time() + retry_in
+        return time.time() + retry_in if retry_in else None
 
     def explain(self, exc: Exception, doing: str) -> str:
         """What a failed read of CUCM means, for the pages (cucm/explain.py)."""
@@ -252,110 +234,150 @@ class State:
 
     # ----- the phones ------------------------------------------------------
 
-    async def load_phones(self) -> None:
-        """Read the desk phones and the remote control account's Controlled Devices (one read at a time)."""
-        async with self._inventory_lock:
-            self._wake["phones"].clear()  # it reads with the settings as they are now
-            await self._read_phones()
-
-    async def _read_phones(self) -> None:
+    def _build(self) -> None:
+        """The inventory, of the lists as they are now, for the account and the CUCM set now. What CUCM itself said of the
+        account counts until every list was asked for after it; and until CUCM says otherwise (recheck_account) when the
+        account cannot be used, which the lists do not always show."""
         user, publisher = self.cfg.phones.control_user, self.shared.publisher
-        try:
-            async with self.cucm_in_use() as cucm:
-                inventory = await load_inventory(cucm.axl, user)
-        finally:
-            self._inventory_tried_at = time.monotonic()
-        if (user, publisher) == (self.cfg.phones.control_user, self.shared.publisher):
-            self._set_inventory(inventory)
-        else:  # another account or another CUCM meanwhile: the job, woken by the change, reads again
-            log.info("phones: what was just read is dropped, the settings changed meanwhile")
-
-    def _set_inventory(self, inventory: Inventory) -> None:
-        old = self.inventory
-        if old is None or len(old.phones) != len(inventory.phones) or old.kind != inventory.kind \
-                or old.controlled != inventory.controlled:
+        said = self._said.get(user.casefold())
+        if said is not None and said.usable and self.common.about(publisher) and self.common.younger_than(said):
+            del self._said[user.casefold()]
+            said = None
+        old, new = self.inventory, self.common.inventory(publisher, user, said)
+        if new is not None and (old is None or len(old.phones) != len(new.phones)
+                                or (old.account, old.kind, old.controlled) != (new.account, new.kind, new.controlled)):
             log.info("phones: %d desk phone(s) in CUCM, %d controlled by the remote control account %s (%s)",
-                     len(inventory.phones), inventory.controlled_phones, inventory.account or "(none)", inventory.kind)
-        self.inventory = inventory
-        self._inventory_read.set()
+                     len(new.phones), new.controlled_phones, new.account or "(none)", new.kind)
+        self.inventory = new
 
-    async def reload_phones(self) -> None:
-        """Read the phones again now (a phone just added, or just associated with the remote control
-        account), at most once every RELOAD_SECONDS. A read already running is waited for. Errors
-        keep the old list."""
-        if self.cucm is None:
-            return
-        arrived = time.monotonic()
-        async with self._inventory_lock:
-            if self._inventory_tried_at >= arrived or time.monotonic() - self._inventory_tried_at < RELOAD_SECONDS:
-                return
-            try:
-                await self._read_phones()
-            except Exception as exc:
-                log.warning("phones: reading them again failed: %s", exc)
+    def told(self, said: Account) -> None:
+        """CUCM itself has just said what this account is, and which phones it controls."""
+        if said.publisher == self.shared.publisher:
+            self._said[said.user.casefold()] = said
+            self._build()
 
-    async def load_registrations(self) -> None:
-        """Where every phone of the inventory is registered, in one RisPort70 query (per 2000 phones).
-        A phone missing from a partial answer (a node did not answer) keeps its older registration,
-        until it is REGISTRATION_MAX_AGE old; an older record never replaces a newer one."""
-        await self._inventory_read.wait()
-        self._wake["registrations"].clear()  # it reads with the settings as they are now
-        inventory, publisher = self.inventory, self.shared.publisher
-        if inventory is None:
-            return
-        names = [phone.name for phone in inventory.phones.values()]
-        started = time.monotonic()
-        if not names:
-            self.registrations, self.registrations_at = {}, started
-            return
-        async with self.cucm_in_use() as cucm:
-            selection = await cucm.ris.select(names)
-        if publisher != self.shared.publisher:
-            return  # the phones of another CUCM: the job was woken by the change
-        problems = tuple(selection.problems)
-        if problems != self._registration_problems:  # logged when they change, not every minute
-            for problem in problems:
-                log.warning("registrations: %s", problem)
-            self._registration_problems = problems
-        if selection.complete:
-            merged = {key: (reg, started) for key, reg in selection.devices.items()}
-        else:
-            merged = {key: entry for key, entry in self.registrations.items()
-                      if started - entry[1] <= REGISTRATION_MAX_AGE}
-            for key, reg in selection.devices.items():
-                kept = merged.get(key)
-                if kept is None or reg.timestamp >= kept[0].timestamp:
-                    merged[key] = (reg, started)
-        self.registrations = {key: entry for key, entry in merged.items() if key in inventory.phones}
-        self.registrations_at = started
-
-    def registration(self, name: str) -> Registration | None:
-        """The phone's registration as RisPort70 last gave it, if not older than REGISTRATION_MAX_AGE."""
-        entry = self.registrations.get(name.upper())
-        if entry is None or time.monotonic() - entry[1] > REGISTRATION_MAX_AGE:
-            return None
-        return entry[0]
-
-    async def still_controls(self, phone: str) -> bool | None:
-        """After a phone refused the remote control account: does the account still control it in
-        CUCM? Read now (AXL, voice-apps' account: no password of the remote control account
-        is sent); the inventory follows. None: AXL could not say."""
+    async def ask_account(self) -> Account | None:
+        """What CUCM says now of the remote control account (AXL, voice-apps' account: no password of the remote control
+        account is sent). None: there is none, CUCM cannot be asked, or the settings changed meanwhile."""
         user, publisher = self.cfg.phones.control_user, self.shared.publisher
         if self.cucm is None or not user:
             return None
         async with self.cucm_in_use() as cucm:
-            kind = await account_kind(cucm.axl, user)
-            controlled = frozenset(await controlled_devices(cucm.axl, user, kind)) if kind in (APPLICATION, END) \
-                else frozenset()
+            said = await read_account(cucm.axl, user, publisher)
         if (user, publisher) != (self.cfg.phones.control_user, self.shared.publisher):
-            return None  # the answer is about the settings before
-        inventory = self.inventory
-        if inventory is not None and (inventory.kind != kind or inventory.controlled != controlled):
-            self._set_inventory(replace(inventory, kind=kind, controlled=controlled))
-        return kind in (APPLICATION, END) and phone.upper() in controlled
+            return None
+        self.told(said)
+        return said
+
+    async def still_controls(self, phone: str) -> bool | None:
+        """After a phone refused the remote control account: does the account still control it in CUCM? None: CUCM could
+        not say."""
+        said = await self.ask_account()
+        return None if said is None else said.controls(phone)
+
+    async def recheck_account(self) -> None:
+        """An account that CUCM said cannot be used: is it so still? Asked once per PAGE_AGE at most, whatever CUCM
+        answers."""
+        said, now = self._said.get(self.cfg.phones.control_user.casefold()), time.monotonic()
+        if said is None or said.usable or now - max(said.read_at, self._rechecked_at) <= PAGE_AGE:
+            return
+        self._rechecked_at = now
+        try:
+            await self.ask_account()
+        except Exception as exc:  # noqa: BLE001 - what it said before counts
+            log.warning("remote control: CUCM could not be asked about the account %s again: %s", said.user, exc)
+
+    async def reload_phones(self, max_age: float) -> None:
+        """The lists, no older than `max_age` seconds if CUCM answers in time. Errors keep the old ones."""
+        async with self._reading:
+            age, publisher = self.phones_age(), self.shared.publisher
+            if not publisher or (age is not None and age <= max_age) or self._missed_lately(None):
+                return
+            try:
+                problem = await self.common.read(max_age)
+            except Unavailable as exc:
+                problem = str(exc)
+            except Refused as exc:
+                problem = NOT_GIVEN.format(reason=exc)
+            self._build()
+            if publisher == self.shared.publisher:  # else it is about the CUCM before
+                self._tell("phones", problem)
+                age = self.phones_age()
+                self._miss(None, age is None or age > max_age)
+
+    async def locate(self, name: str = "") -> None:
+        """Where this phone is registered ("": where every phone is), asked again when it is not known since a moment."""
+        inventory, publisher = self.inventory, self.shared.publisher
+        names = [name] if name else [phone.name for phone in inventory.phones.values()] if inventory is not None else []
+        max_age = ADDRESS_AGE * math.ceil(len(names) / NAMES_PER_QUESTION)
+
+        def old() -> bool:
+            return any(age is None or age > max_age for age in map(self.common.address_age, names))
+
+        key = name.upper()
+        if not old() or self._missed_lately(key):
+            return
+        started = time.monotonic()
+        try:
+            problem = await self.common.locate(names, max_age)
+        except (Unavailable, Refused) as exc:
+            problem = NOT_GIVEN.format(reason=exc) if isinstance(exc, Refused) else str(exc)
+        if publisher == self.shared.publisher:
+            self._tell("addresses", problem)
+            # CUCM may know nothing of some phones of the list: only a problem, or a wait in vain, is a miss for all.
+            self._miss(key, old() if name else bool(problem) or time.monotonic() - started >= WAIT_SECONDS)
+
+    async def refresh(self, max_age: float = PAGE_AGE) -> None:
+        """Before a page shows the phones."""
+        await self.recheck_account()
+        await self.reload_phones(max_age)
+
+    async def look_up_all(self) -> None:
+        """Before a page shows every phone, and where each one is registered."""
+        if self.inventory is None:  # no names to ask about yet
+            await self.refresh()
+            await self.locate()
+        else:
+            await asyncio.gather(self.refresh(), self.locate())
+
+    async def look_up(self, name: str) -> None:
+        """Before a page shows this phone, or something is sent to it. It may have been added to CUCM, or to the account's
+        Controlled Devices, a moment ago."""
+        await self.refresh()
+        if self.inventory is not None and not self.inventory.controls(name):
+            await self.reload_phones(NEW_AGE)
+        phone = None if self.inventory is None else self.inventory.get(name)
+        if phone is not None:
+            await self.locate(phone.name)
+
+    def _missed_lately(self, key: str | None) -> bool:
+        return time.monotonic() - self._missed.get(key, -float("inf")) < ASK_AGAIN_SECONDS
+
+    def _miss(self, key: str | None, missed: bool) -> None:
+        if missed:
+            self._missed[key] = time.monotonic()
+        else:
+            self._missed.pop(key, None)
+
+    def _tell(self, what: str, problem: str) -> None:
+        """Why "phones" or "addresses" cannot be read now ("": they can), for the pages. Logged when it changes."""
+        def kind(text: str) -> str:  # the texts carry numbers that change at every try
+            return "".join(c for c in text if not c.isdigit())
+
+        before, self.trouble[what] = self.trouble.get(what, ""), problem
+        if kind(problem) != kind(before):
+            if problem:
+                log.warning("%s: not read in CUCM: %s", what, problem)
+            else:
+                log.info("%s: read in CUCM again", what)
+
+    def registration(self, name: str) -> Registration | None:
+        """Where the phone is registered, if this CUCM said it not too long ago."""
+        return self.common.registration(name, self.shared.publisher)
 
     def phones_age(self) -> float | None:
-        return None if self.inventory is None else time.monotonic() - self.inventory.loaded_at
+        """How old the phones on the pages are, in seconds; None: not read yet."""
+        return None if self.inventory is None else self.common.age()
 
     # ----- background jobs ----------------------------------------------
 
@@ -363,71 +385,21 @@ class State:
         """Run the jobs until cancelled."""
         async with asyncio.TaskGroup() as group:
             group.create_task(self.apps.watch(self.take_settings, self.shared if self.shared.version else None))
-            group.create_task(self._every("phones", PHONES_REFRESH_SECONDS, self.load_phones))
-            group.create_task(self._every("registrations", REGISTRATIONS_SECONDS, self.load_registrations))
+            group.create_task(self.keep_phones())
 
-    async def _every(self, name: str, seconds: float, job: Callable[[], Awaitable[None]]) -> None:
-        """Run `job` every `seconds`; at once when the settings changed (_wake_jobs), whatever it was waiting for."""
-        wake = self._wake.setdefault(name, asyncio.Event())
+    async def keep_phones(self) -> None:
+        """The phones, ready for the first page that is opened: read again every REST_AGE, and at once when the settings
+        changed."""
         while True:
-            wake.clear()  # before the job: a change while it runs makes it run again
-            wait = await self._once(name, seconds, job)
+            self._wake.clear()
+            try:
+                await self.refresh(REST_AGE)
+            except Exception:
+                log.exception("phones: reading them failed")
+            age = self.phones_age()
+            wait = RETRY_SECONDS if age is None or self.trouble.get("phones") else max(REST_AGE - age, RETRY_SECONDS)
             with suppress(TimeoutError):
-                await asyncio.wait_for(wake.wait(), wait)
-
-    async def _once(self, name: str, seconds: float, job: Callable[[], Awaitable[None]]) -> float | None:
-        """Run `job` and keep its status (self.jobs[name]). Returns the seconds before the next run, None: only once
-        the settings changed."""
-        started = time.monotonic()
-        problem: Exception | None = None
-        try:
-            await job()
-        except Exception as exc:
-            problem = exc
-        if self._wake[name].is_set():  # the settings changed while it ran: how it ended says nothing about the new ones
-            return 0
-        old = self.jobs.get(name, {})
-        if problem is None:
-            if old.get("waiting"):
-                log.info("%s refresh works again", name)
-            self._failing.pop(name, None)
-            self.jobs[name] = {"ok_at": time.time(), "seconds": round(time.monotonic() - started, 2)}
-            return seconds
-        if isinstance(problem, CucmNotSet):  # nothing is wrong with this job
-            self._failing.pop(name, None)
-            if old.get("reason") != str(problem):
-                log.warning("%s refresh waiting: %s", name, problem)
-            self.jobs[name] = {"waiting": True, "reason": str(problem)}
-            return None
-        status = {**self._last_good(old), "error": str(problem), "text": self.explain(problem, name),
-                  "failed_at": time.time()}
-        if isinstance(problem, SecretRefused):  # soap.AuthGuard lets one request try again after its pause
-            self._failing.pop(name, None)
-            if not old.get("paused"):
-                log.error("%s refresh paused: %s", name, problem)
-            self.jobs[name] = {**status, "paused": True}
-            retry_in = getattr(problem, "retry_in", None)
-            return max(AUTH_RETRY_SECONDS if retry_in is None else retry_in, 1.0)
-        # Anything else: keep the last good data and try again soon.
-        failures = int(old.get("failures", 0)) + 1
-        self.jobs[name] = {**status, "failures": failures}
-        # The same failure is told by its class and status, not its text: texts carry
-        # numbers that change at every try (timings, retry delays).
-        key = (type(problem).__name__, getattr(problem, "status", None))
-        logged = self._failing.get(name)
-        now = time.monotonic()
-        if logged is None or logged[0] != key:
-            log.warning("%s refresh failed: %s", name, problem)
-            self._failing[name] = (key, now)
-        elif now - logged[1] >= LOG_REPEAT_SECONDS:
-            log.warning("%s refresh still failing (%d times): %s", name, failures, problem)
-            self._failing[name] = (key, now)
-        return min(seconds, RETRY_SECONDS)
-
-    @staticmethod
-    def _last_good(status: dict[str, object]) -> dict[str, object]:
-        """When the job last worked, for its status after a failure."""
-        return {k: v for k, v in status.items() if k in ("ok_at", "seconds")}
+                await asyncio.wait_for(self._wake.wait(), wait)
 
     async def aclose(self) -> None:
         if self.cucm is not None:
@@ -438,30 +410,23 @@ class State:
 
     def health(self) -> dict[str, object]:
         """Ready: the pages can be opened, and the phones shown."""
-        now = time.time()
-        jobs = {
-            name: {k: (round(now - v) if k.endswith("_at") else v) for k, v in info.items() if k != "text"}
-            for name, info in self.jobs.items()
-        }
-        paused = sorted(name for name, info in self.jobs.items() if info.get("paused"))
         answering = self.apps.answering
-        ready = (
-            answering is True
-            and self.cucm is not None
-            and not paused
-            and self.inventory is not None  # the phones were read
-            and (not self.inventory.phones or self.registrations_at is not None)  # and where they are registered
-        )
+        retry_in = None if self.cucm is None else self.cucm.thing.guard.retry_in()
+        paused = self.remote.retry_in()
+
+        def minutes(left: float | None) -> int | None:
+            return max(1, round(left / 60)) if left else None
+
         return {
-            "ready": ready,
+            "ready": answering is True and self.cucm is not None and self.inventory is not None,
             "login (voice-apps)": "not asked yet" if answering is None else "answers" if answering else "does not answer",
             "CUCM": self.cucm_missing or "set up",
-            "paused (CUCM refused the password, retried every 35 minutes)": paused,
+            "CUCM refused voice-apps' account (minutes before PRC tries again)": minutes(retry_in),
             "phones": None if self.inventory is None else len(self.inventory.phones),
             "phones controlled": None if self.inventory is None else self.inventory.controlled_phones,
-            "remote control paused (CUCM refused the account, minutes left)": (
-                None if self.remote.retry_in() is None else max(1, round(self.remote.retry_in() / 60))),
-            "jobs (seconds ago)": jobs,
+            "remote control paused (CUCM refused the account, minutes left)": minutes(paused),
+            "read by voice-apps": self.common.lists.health(),
+            "problems": {what: problem for what, problem in self.trouble.items() if problem},
         }
 
 

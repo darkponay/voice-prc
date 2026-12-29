@@ -37,9 +37,9 @@ from voiceprc import config as config_mod
 from voiceprc.config import MAX_LIVE_VIEW_SECONDS, MIN_LIVE_VIEW_SECONDS, Config, ConfigError, PhonesConfig
 from voiceprc.cucm import authurl
 from voiceprc.cucm.clients import CucmClients, CucmNotSet
-from voiceprc.cucm.explain import PHONES
+from voiceprc.cucm.explain import ACCOUNT as READING_ACCOUNT
 from voiceprc.cucm.names import MAX_NAME, valid_password, valid_userid
-from voiceprc.cucm.phones import Inventory, account_groups, account_kind, account_problem, controlled_devices
+from voiceprc.cucm.phones import account_groups, account_problem, read_account
 from voiceprc.remote import BUSY, LIMIT, RemoteError
 from voiceprc.server import REMOTE_PASSWORD
 from voiceprc.store import StoreError
@@ -373,13 +373,14 @@ class SettingsPages:
 
     async def _remote_check_now(self, cucm: CucmClients, user: str, password: str) -> CheckResult:
         try:
-            kind = await account_kind(cucm.axl, user)
-            controlled = await controlled_devices(cucm.axl, user, kind)
-            groups = await account_groups(cucm.axl, user, kind)
+            account = await read_account(cucm.axl, user, cucm.publisher)
+            groups = await account_groups(cucm.axl, user, account.kind)
         except Exception as exc:  # noqa: BLE001 - said on the page
-            return CheckResult(False, REMOTE_READ_FAILED.format(user=user, reason=self.state.explain(exc, PHONES)),
+            return CheckResult(False, REMOTE_READ_FAILED.format(user=user, reason=self.state.explain(exc, READING_ACCOUNT)),
                                detail=f"axl: {exc}")
-        problem = account_problem(Inventory(account=user, kind=kind, controlled=controlled))
+        self.state.told(account)  # the pages then say the same, before Voice Apps reads the lists again
+        kind, controlled = account.kind, account.controlled
+        problem = account_problem(account)
         if problem:
             return CheckResult(False, problem, field=USER, detail=f"account: {kind}, "
                                f"{len(controlled)} controlled")

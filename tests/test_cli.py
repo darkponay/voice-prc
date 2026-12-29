@@ -19,12 +19,10 @@ from voiceapps_client.testing import PUBLISHER, FakeVoiceApps
 from voiceprc import cli, config
 from voiceprc.config import BOOTSTRAP, PAGE_SETTINGS
 from voiceprc.cucm import soap
-from voiceprc.cucm.risport import Registration, Selection
 from voiceprc.phone.client import PhoneRefused
 from voiceprc.store import Store
 from voiceprc.web.settings import DEFAULTS, TITLE
-from tests.fakecucm import Axl, FakeClients, FakeCucm
-from tests.test_phones import row
+from tests.fakecucm import FakeClients, FakeCucm, controlling
 from tests.test_remote import FakePhones
 
 URL = "https://svc.example.test/prc"
@@ -150,16 +148,17 @@ class Commands:
         self.path, self.capsys = config_file(tmp_path), capsys
         self.store = Store(tmp_path / "voice-prc.db")
         self.store.set_settings({"phones.control_user": REMOTE_USER}, secrets={"remote_password": REMOTE_SECRET})
-        self.fake = FakeVoiceApps("voice-prc", password=True, timezone="Europe/Paris")
-        self.cucm = FakeCucm(Axl(
-            rows=[row(PHONE, 1, "1001", desc="Reception"), row("SEP00AA00000002", 1, "1002", desc="Lab")],
-            apps=[{"pk": "1", "userid": REMOTE_USER}], app_devices=[{"devicename": PHONE}]))
+        self.fake = FakeVoiceApps("voice-prc", password=True, phones=True, timezone="Europe/Paris")
+        self.fake.add_phone(PHONE, IP, app_users=(REMOTE_USER,), lines=("1001",), description="Reception",
+                            model="Cisco 8845")
+        self.fake.add_phone("SEP00AA00000002", lines=("1002",), description="Lab")
+        self.fake.addresses["SEP00AA00000002"]["status"] = ""  # CUCM knows of no registration
+        self.cucm = FakeCucm(controlling(PHONE, user=REMOTE_USER))
         self.sent = []  # to the phones
 
         def clients(settings, guard):
             made = FakeClients(self.cucm, settings, guard)
             made.axl.url = f"https://{settings.publisher}:8443/axl/"
-            made.ris.nodes = (settings.publisher,)
             return made
 
         monkeypatch.setattr(cli, "CucmClients", clients)
@@ -175,10 +174,6 @@ class Commands:
         self.phone_answer = None
         monkeypatch.setattr(cli, "PhoneClient", phones)
 
-    def registered(self, *names, problems=()):
-        self.cucm.ris.answers = [Selection({n: Registration(n, "Registered", (IP,), "cucm-sub1", 1) for n in names},
-                                           problems=list(problems))]
-
     def run(self, *argv):
         status, out, err = main(self.capsys, "-c", str(self.path), *argv)
         assert API_PASSWORD not in out + err and REMOTE_SECRET not in out + err
@@ -192,16 +187,31 @@ def commands(tmp_path, monkeypatch, capsys):
     made.store.close()
 
 
-def test_check_tests_the_login_then_cucm_as_voice_prc_reads_it(commands):
-    commands.registered(PHONE, problems=["cucm-sub2 did not answer"])
+def test_check_tests_the_login_then_cucm_then_the_phones(commands):
+    commands.fake.list_problems = {"addresses": "cucm-sub2 did not answer"}
     status, out, _ = commands.run("check")
     assert status == 0
     assert f"Login          voice-apps answers on {SOCKET}: CUCM publisher {PUBLISHER}, time zone Europe/Paris\n" in out
     assert f"AXL            https://{PUBLISHER}:8443/axl/  OK as voice-apps-api, CUCM 15.0.1.12900(234)\n" in out
-    assert (f"Phones         2 desk phone(s) in CUCM, 1 controlled by the remote control account {REMOTE_USER} (System > "
-            "Remote Control Settings)\n") in out
-    assert f"RisPort70      {PUBLISHER}  OK: 1 of the 2 desk phones registered\n" in out
-    assert "WARNING: cucm-sub2 did not answer" in out and "Database " in out
+    assert (f"Account        {REMOTE_USER} (System > Remote Control Settings): an application user, 1 desk phone(s) among "
+            "its Controlled Devices\n") in out
+    assert "Phones         2 desk phone(s) in CUCM, 1 controlled by the remote control account, as voice-apps" in out
+    assert "Addresses      0 of the 2 desk phones registered\n" in out
+    assert "WARNING: where the phones are registered: cucm-sub2 did not answer" in out and "Database " in out
+    commands.fake.list_problems = {}
+    status, out, _ = commands.run("check")
+    assert status == 0 and "Addresses      1 of the 2 desk phones registered\n" in out and "WARNING" not in out
+
+
+def test_check_tells_what_voice_apps_and_cucm_do_each_on_its_own(commands):
+    """PRC's own questions may fail while voice-apps gives the phones, and the other way round."""
+    commands.cucm.axl.fail = soap.CucmFault("not now")
+    status, out, _ = commands.run("check")
+    assert status == 1 and "CUCM           " in out and "Phones         2 desk phone(s)" in out
+    commands.cucm.axl.fail, commands.fake.gives_phones = None, False
+    status, out, _ = commands.run("check")
+    assert status == 1 and "Account        voice-prc-remote" in out
+    assert "Phones         Voice Apps does not give PRC the phones of CUCM" in out and "cucm_phones must be true" in out
 
 
 def test_check_login_sends_nothing_to_cucm(commands):
@@ -223,10 +233,13 @@ def test_check_says_which_role_the_account_of_voice_apps_lacks(commands):
         commands.cucm.axl.fail = exc
         status, out, _ = commands.run("check")
         assert status == 1 and said in out and "Database " in out, said
-    commands.cucm.axl.fail = None
-    commands.cucm.ris.answers = [soap.CucmForbidden("HTTP 403")]
+
+
+def test_check_says_why_voice_apps_has_not_read_the_phones(commands):
+    commands.fake.list_problems = {"phones": "HTTP 403: the account lacks a role"}
     status, out, _ = commands.run("check")
-    assert status == 1 and "OK as voice-apps-api" in out and "“Standard SERVICEABILITY Read Only”" in out
+    assert status == 1 and "OK as voice-apps-api" in out
+    assert "Phones         voice-apps has not read the phones in CUCM yet: HTTP 403: the account lacks a role" in out
 
 
 def test_check_when_cucm_is_not_set_up_in_voice_apps(commands):
@@ -249,6 +262,7 @@ def test_check_while_voice_apps_does_not_answer_uses_the_settings_it_last_gave(c
     status, out, _ = commands.run("check")
     assert status == 1  # nobody can log in
     assert "with the settings that voice-apps gave last:" in out and "OK as voice-apps-api" in out
+    assert "Phones  " not in out  # voice-apps gives them: nothing more to say
 
 
 def test_check_says_why_nothing_can_be_controlled(commands):
@@ -257,48 +271,77 @@ def test_check_says_why_nothing_can_be_controlled(commands):
     assert status == 0 and "WARNING: The remote control account, voice-prc-remote, is also the CUCM account" in out
     commands.fake.set_cucm(api_user="voice-apps-api")
     commands.store.set_settings({"phones.control_user": None})
-    assert "controlled by the remote control account (none)" in commands.run("check")[1]
+    out = commands.run("check")[1]
+    assert "Account        none (System > Remote Control Settings)\n" in out and "No remote control account is set" in out
 
 
 def test_phones_lists_them_with_their_registration(commands):
-    commands.registered(PHONE)
     status, out, _ = commands.run("phones")
     assert status == 0 and re.search(rf"{PHONE} +Cisco 8845 +Registered {IP} +controlled +1001  Reception\n", out)
-    assert re.search(r"SEP00AA00000002 .*not known to RisPort70 +NOT controlled +1002  Lab\n", out)
-    assert f"2 of 2 desk phone(s); remote control account: {REMOTE_USER}" in out
+    assert re.search(r"SEP00AA00000002 .*no registration known +NOT controlled +1002  Lab\n", out)
+    assert f"2 of 2 desk phone(s); remote control account: {REMOTE_USER}" in out and "WARNING" not in out
     assert "1 of 2 desk phone(s)" in commands.run("phones", "lab")[1]
-    commands.cucm.axl.fail = soap.CucmAuthError("HTTP 401")
+    assert commands.cucm.axl.queries == []  # voice-apps read all this
+    commands.fake.list_problems = {"phones": "HTTP 503", "addresses": "HTTP 503"}  # what it read before stays
+    status, out, _ = commands.run("phones")
+    assert status == 0 and "2 of 2 desk phone(s)" in out and "WARNING: the phones could not be read again in CUCM: HTTP 503" in out
+    commands.fake.gives_phones = False
     status, out, err = commands.run("phones")
-    assert status == 2 and "error: CUCM refuses the account voice-apps-api" in err
+    assert status == 2 and "error: Voice Apps does not give PRC the phones of CUCM" in err
+    commands.fake.down = True
+    status, out, err = commands.run("phones")
+    assert status == 2 and "CUCM's settings yet" in err
+    commands.fake.down = False
     commands.fake.set_cucm(publisher="")
     status, out, err = commands.run("phones")
     assert status == 2 and "error: CUCM is not set up yet" in err
 
 
+def test_a_command_waits_for_the_first_reading_of_the_phones(commands, monkeypatch):
+    """After an installation, voice-apps reads them for the first time: that may take longer than one answer."""
+    real, tries = cli.CommonPhones.read, []
+
+    async def read(self, max_age, wait=4.0):
+        tries.append(max_age)
+        return "" if len(tries) < 3 else await real(self, max_age, wait)
+
+    async def sleep(seconds):
+        pass
+
+    monkeypatch.setattr(cli.CommonPhones, "read", read)
+    monkeypatch.setattr(cli, "asyncio", type("asyncio", (), {"sleep": staticmethod(sleep), "run": staticmethod(asyncio.run)}))
+    status, out, _ = commands.run("phones")
+    assert status == 0 and len(tries) == 3 and "2 of 2" in out
+    monkeypatch.setattr(cli, "FIRST_READ_SECONDS", 0)
+    tries.clear()
+    status, _, err = commands.run("phones")
+    assert status == 2 and "has not read the phones in CUCM yet: try again in a moment" in err
+
+
 def test_screenshot_saves_the_screen(commands, tmp_path):
     target = tmp_path / "screen.png"
-    commands.registered(PHONE)
     status, out, err = commands.run("screenshot", PHONE, str(target))
     assert status == 0, err
     assert target.read_bytes().startswith(b"\x89PNG") and commands.sent == [("screenshot", IP)]
     status, _, err = commands.run("screenshot", "SEP00AA00000002", str(target))
     assert status == 1 and "does not control SEP00AA00000002" in err and len(commands.sent) == 1
+    commands.fake.register(PHONE)
+    commands.fake.list_problems = {"addresses": ""}
+    status, _, err = commands.run("screenshot", PHONE, str(target))
+    assert status == 1 and f"error: {PHONE} is not registered with CUCM\n" in err and len(commands.sent) == 1
 
 
 def test_screenshot_sends_nothing_after_a_refusal(commands, tmp_path):
     commands.phone_answer = PhoneRefused("HTTP 401")
-    commands.registered(PHONE)
     status, _, err = commands.run("screenshot", PHONE, str(tmp_path / "x.png"))
     assert status == 1 and "refused the remote control account voice-prc-remote" in err
     assert [(u, n) for u, n, _ in commands.store.refusals(0)] == [(REMOTE_USER, 1)]  # counted with the service's
-    commands.registered(PHONE)
     status, _, err = commands.run("screenshot", PHONE, str(tmp_path / "x.png"))
     assert status == 1 and "nothing is sent with it for" in err and len(commands.sent) == 1
 
 
 def test_screenshot_never_uses_the_account_of_voice_apps(commands, tmp_path):
     commands.fake.set_cucm(api_user=REMOTE_USER)
-    commands.registered(PHONE)
     status, _, err = commands.run("screenshot", PHONE, str(tmp_path / "x.png"))
     assert status == 1 and "is also the CUCM account of this server's applications" in err and commands.sent == []
 
@@ -343,7 +386,7 @@ def test_serve_builds_the_pages_and_says_what_the_file_still_sets(tmp_path, monk
 
 def test_serve_starts_with_the_settings_that_voice_apps_gave_last(tmp_path, monkeypatch, caplog):
     with db(tmp_path) as store:
-        fake = FakeVoiceApps("voice-prc", password=True)
+        fake = FakeVoiceApps("voice-prc", password=True, phones=True)
         store.keep_shared_settings(asyncio.run(fake.client().settings()).dump())
         store.set_settings({"phones.control_user": REMOTE_USER}, secrets={"remote_password": REMOTE_SECRET})
     state, _ = serve(monkeypatch, caplog, config_file(tmp_path))

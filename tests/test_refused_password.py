@@ -96,8 +96,8 @@ def test_missing_role_is_not_a_refused_password():
     assert len(calls) == 2  # retried: the password was accepted
 
 
-def test_a_job_pauses_on_a_refused_password_and_health_says_so(tmp_path):
-    """The job of a real State, with CUCM refusing the password: one request, then a pause."""
+def test_prc_sends_the_refused_password_once_and_says_until_when(tmp_path):
+    """A real State, with CUCM refusing voice-apps' account: one request, then a pause."""
     calls = []
 
     def refuse(request):
@@ -110,21 +110,21 @@ def test_a_job_pauses_on_a_refused_password_and_health_says_so(tmp_path):
                              transport=httpx.MockTransport(refuse))
         return made
 
-    state = make_state(tmp_path, cucm=clients)
-
-    async def go():
-        job = asyncio.create_task(state._every("phones", 0.01, state.load_phones))
-        await asyncio.sleep(0.3)
-        job.cancel()
-        await asyncio.gather(job, return_exceptions=True)
-
-    asyncio.run(go())
+    state = make_state(tmp_path, cucm=clients, settings={"phones.control_user": "voice-prc-remote"})
+    assert state.cucm_retry_at() is None
+    for _ in range(3):
+        with pytest.raises(soap.CucmAuthError):
+            asyncio.run(state.ask_account())
     assert calls == ["/axl/"]
-    info = state.jobs["phones"]
-    assert info["paused"] is True and "CUCM refuses the account voice-apps-api or its password" in info["text"]
-    health = state.health()
-    assert health["ready"] is False
-    assert health["paused (CUCM refused the password, retried every 35 minutes)"] == ["phones"]
-    assert "Axl-Pa55word!" not in repr(health) + repr(state.jobs)
     assert 34 * 60 < state.cucm_retry_at() - time.time() <= 35 * 60
+    health = state.health()
+    assert health["CUCM refused voice-apps' account (minutes before PRC tries again)"] == 35
+    assert "Axl-Pa55word!" not in repr(health)
+    # The pause is over: nothing is said until one request tells.
+    guard = state.cucm.thing.guard
+    guard._refused_at -= soap.AUTH_RETRY_SECONDS
+    assert state.cucm_retry_at() is None
+    with pytest.raises(soap.CucmAuthError):
+        asyncio.run(state.ask_account())
+    assert len(calls) == 2 and state.cucm_retry_at() is not None
     state.store.close()

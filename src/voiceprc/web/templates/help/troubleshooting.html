@@ -10,10 +10,14 @@ used.</p>
     or save its new password on Voice Apps Administration (<a href="{{ apps_help }}/cucm-settings">CUCM Settings</a>).
     The page says when PRC tries again: see <a href="{{ help_url }}/settings-pages">Settings of
     PRC</a>.</dd>
-  <dt>"Reading the phones in CUCM fails ..."</dt>
+  <dt>"The phones and who controls them cannot be read in CUCM now. ...", "CUCM does not say now where all the phones
+    are registered. ..."</dt>
   <dd>The text that follows says why: a role that the account lacks, a service that is stopped in CUCM, a certificate,
     or CUCM that does not answer. The roles are in <a href="{{ help_url }}/settings-pages">Settings of PRC</a>.
-    The list stays as it was last read.</dd>
+    The list stays as it was last read. The screens and the keys stop 15 minutes after CUCM last said where the phones
+    are.</dd>
+  <dt>"Voice Apps does not give PRC the phones of CUCM ..."</dt>
+  <dd>Voice Apps must be upgraded, or PRC installed again: tell whoever manages the server.</dd>
   <dt>A phone is missing</dt>
   <dd>Click Clear Filter. A phone just added to CUCM shows after 5 minutes at most. Jabber and CTI ports are never
     listed (<a href="{{ help_url }}/phones">Find and List Phones</a>).</dd>
@@ -23,12 +27,12 @@ used.</p>
 <dl>
   <dt>"The remote control account ... does not control ..."</dt>
   <dd>Add the phone to the Controlled Devices of the account, in Cisco Unified CM Administration, then open the phone's
-    page again.</dd>
+    page again: a change shows after a minute at most.</dd>
   <dt>"... is not registered with CUCM"</dt>
   <dd>It is off, disconnected, or refused by CUCM. PRC cannot reach it.</dd>
-  <dt>"PRC does not know where ... is registered yet"</dt>
-  <dd>The phone was not connected since CUCM started, or PRC has just started: wait a minute. If every phone says
-    so, look at the Status box of Device > Phone.</dd>
+  <dt>"PRC does not know where ... is registered: nothing is sent to it."</dt>
+  <dd>CUCM did not say it for 15 minutes. Refresh the page after a minute. If every phone says so, look at the Status box
+    of Device > Phone.</dd>
   <dt>"... is Web Access enabled on it in CUCM?"</dt>
   <dd>The phone's web server is off. In Cisco Unified CM Administration, open the phone, Product Specific Configuration
     Layout, and set Web Access to Enabled. Then click Save and Apply Config: the phone resets.</dd>

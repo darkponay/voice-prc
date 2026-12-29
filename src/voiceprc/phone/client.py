@@ -15,7 +15,7 @@ sure that PRC alone can never lock it).
 
 The phones speak plain HTTP only, so the account's password crosses the network in clear, as
 for every push application: that account gets no role at all (docs/setup.md, "CUCM setup"). The
-phone's address comes only from CUCM (RisPort70), never from a request, and must be an IP address.
+phone's address comes only from CUCM (cucm/common.py), never from a request, and must be an IP address.
 
 Errors (PhoneError) say, in English, what the page and the log say:
 - PhoneUnreachable: no connection, or no answer in time (the password may not have left);

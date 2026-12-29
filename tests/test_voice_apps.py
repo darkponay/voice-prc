@@ -54,10 +54,12 @@ VOICE_APPS_IMAGES[8] = VOICE_APPS_IMAGES[7] | {  # level 8 adds the pages' kit a
     "ResetFacDefaults24T.gif", "Refresh24.gif", "Submit24.gif", "Deploy24T.gif", "SortDescending16.gif", "FirstOn.gif",
     "PrevOn.gif", "NextOn.gif", "LastOn.gif", "wait.gif", "Add16T.gif", "Subtract16T.gif",
 }
+VOICE_APPS_IMAGES[9] = VOICE_APPS_IMAGES[8]  # level 9 adds CUCM's phones, no image
+VOICE_APPS_IMAGES[10] = VOICE_APPS_IMAGES[9]  # level 10 says which CUCM they are of, no image
 
 # A fake voice-apps-update: its level (FAKE_LEVEL), its sites' name (FAKE_SITE) and its host (FAKE_HOST).
 FAKE_VOICE_APPS = """#!/usr/bin/env bash
-level=${FAKE_LEVEL:-8}
+level=${FAKE_LEVEL:-10}
 case "${1:-}" in
     --version) echo "voice-apps 1.1.0 (level $level)" ;;
     --require) [ "$2" -le "$level" ] ;;
@@ -123,7 +125,7 @@ def body_of(name: str) -> str:
 
 def test_the_installer_requires_voice_apps_and_its_level():
     lines = script_lines()
-    assert "VOICE_APPS=/usr/local/sbin/voice-apps-update" in lines and "VOICE_APPS_LEVEL=8" in lines
+    assert "VOICE_APPS=/usr/local/sbin/voice-apps-update" in lines and "VOICE_APPS_LEVEL=10" in lines
     assert "APPS=/etc/voice-apps.d" in lines
     assert any(line.startswith("PRODUCT=$APPS/voice-prc.toml ") for line in lines)
     steps = [line.strip() for line in body_of("main").split("\n")[1:] if re.fullmatch(r" {4}[a-z_]+", line)]
@@ -135,27 +137,27 @@ def test_the_installer_requires_voice_apps_and_its_level():
 def test_without_voice_apps_the_installer_stops_before_any_change(tmp_path):
     result = installer(tmp_path, "voice_apps; echo SITE=$SITE", voice_apps=False)
     assert result.returncode == 1 and "SITE=" not in result.stdout
-    assert result.stderr.strip().endswith('error: install or upgrade voice-apps (level 8) first: it is not installed '
+    assert result.stderr.strip().endswith('error: install or upgrade voice-apps (level 10) first: it is not installed '
                                           'here (voice-apps\' docs/setup.md, "Install")')
     # A dry run says so and goes on: the sites are then taken as the host's first label (find_host).
     result = installer(tmp_path, "voice_apps; echo SITE=$SITE.", voice_apps=False, DRY_RUN="1")
     assert result.returncode == 0, result.stderr
     text = said(result)
-    assert "WARNING: fake/voice-apps-update is not there: install or upgrade voice-apps (level 8) first" in text
+    assert "WARNING: fake/voice-apps-update is not there: install or upgrade voice-apps (level 10) first" in text
     assert "without --dry-run: it stops here" in text and "SITE=." in text
 
 
 @needs_bash
 def test_an_older_voice_apps_must_be_upgraded_first(tmp_path):
-    for level in ("5", "6", "7"):  # level 7 has the shared login, not the pages' kit
+    for level in ("7", "8", "9"):  # level 9 has CUCM's phones, not the name of their CUCM
         result = installer(tmp_path, "voice_apps; echo SITE=$SITE", env={"FAKE_LEVEL": level})
         assert result.returncode == 1 and "SITE=" not in result.stdout, level
         assert result.stderr.strip().endswith(
-            "error: install or upgrade voice-apps (level 8) first: PRC needs its level 8 or later, not "
+            "error: install or upgrade voice-apps (level 10) first: PRC needs its level 10 or later, not "
             f'voice-apps 1.1.0 (level {level}) (voice-apps\' docs/setup.md, "Upgrade")'), level
-    result = installer(tmp_path, "voice_apps; echo SITE=$SITE.", env={"FAKE_LEVEL": "7"}, DRY_RUN="1")
+    result = installer(tmp_path, "voice_apps; echo SITE=$SITE.", env={"FAKE_LEVEL": "9"}, DRY_RUN="1")
     assert result.returncode == 0, result.stderr
-    assert "WARNING: install or upgrade voice-apps (level 8) first: PRC needs its level 8 or later" in (
+    assert "WARNING: install or upgrade voice-apps (level 10) first: PRC needs its level 10 or later" in (
         result.stderr)
     assert "without --dry-run: it stops here" in said(result) and "SITE=svc." in result.stdout
 
@@ -166,7 +168,7 @@ def test_the_sites_name_and_the_host_come_from_voice_apps(tmp_path):
                        env={"FAKE_SITE": "voice", "FAKE_HOST": "Voice.Example.Org"})
     assert result.returncode == 0, result.stderr
     assert "SITE=voice APPS_HOST=voice.example.org." in result.stdout
-    assert "voice-apps 1.1.0 (level 8): installed" in said(result)
+    assert "voice-apps 1.1.0 (level 10): installed" in said(result)
     assert "its sites: voice (port 80) and voice-ssl (port 443), for voice.example.org" in said(result)
     for bad in ("", "Bad Site", "svc/../x", "-svc"):
         result = installer(tmp_path, "voice_apps; echo SITE=$SITE", env={"FAKE_SITE": bad})
@@ -353,7 +355,9 @@ def test_the_documentation_installs_and_upgrades_from_voice_apps_administration(
     link = "https://github.com/darkponay/voice-prc"
     assert f'REPO_URL="{link}.git"' in script_lines()  # the installer's default, run alone
     before = setup[setup.index("\n## Before you begin\n"):setup.index("\n## Install\n")]
-    assert "https://github.com/darkponay/voice-apps, version 1.3.0 or later" in before
+    needed = re.search(r"level \d+ \(voice-apps ([\d.]+)\)", INSTALL.read_text(encoding="utf-8"))[1]
+    assert f"https://github.com/darkponay/voice-apps, version {needed} or later" in before
+    assert f"Voice Apps {needed} or later" in texts["README.md"]
     install = setup[setup.index("\n## Install\n"):setup.index("\n## CUCM setup\n")]
     assert f"\n   `{link}`\n" in install
     assert "`bash deploy/install.sh`" in texts["docs/develop.md"] and "deploy/install.sh" not in setup
@@ -461,10 +465,11 @@ def test_the_snippets_go_in_the_sites_voice_apps_names_for_the_host_voice_prc_us
 # ----- the shared login: PRC's product file, then voice-apps-update ----------------------------------
 
 
-def test_the_product_file_asks_for_the_shared_login_only():
+def test_the_product_file_asks_for_the_shared_login_and_the_phones():
     raw = PRODUCT_FILE.read_bytes()
     assert raw.endswith(b"\n") and b"\r" not in raw
-    assert tomllib.loads(raw.decode("utf-8")) == {"shared_login": True}  # voice-apps' preset gives the rest
+    assert tomllib.loads(raw.decode("utf-8")) == {
+        "shared_login": True, "cucm_phones": True}  # voice-apps' preset gives the rest
     assert "Written by PRC's deploy/install.sh" in raw.decode("utf-8")
 
 
@@ -602,7 +607,7 @@ def test_every_image_the_pages_use_is_one_voice_apps_provides_at_the_required_le
     level = int(next(line for line in script_lines() if line.startswith("VOICE_APPS_LEVEL=")).split("=", 1)[1])
     used = set(pages.images())
     assert used <= VOICE_APPS_IMAGES[level], sorted(used - VOICE_APPS_IMAGES[level])
-    assert not used <= VOICE_APPS_IMAGES[level - 1]  # an older voice-apps would leave holes in the pages
+    assert not used <= VOICE_APPS_IMAGES[7]  # before the pages' kit, voice-apps would leave holes in the pages
 
 
 def test_the_page_of_a_phone_has_only_classes_with_a_rule_and_the_sheet_only_classes_of_the_page():

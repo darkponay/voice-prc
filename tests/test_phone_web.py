@@ -7,19 +7,16 @@ import asyncio
 import dataclasses
 import logging
 import re
-import time
 
 import pytest
 from voiceapps_client.reading import read
+from voiceapps_client.testing import PUBLISHER
 
-from voiceprc.cucm import phones, soap
-from voiceprc.cucm.phones import Inventory, Line, Phone
-from voiceprc.cucm.risport import Registration
 from voiceprc.phone.client import PhoneFailed, PhoneRefused
 from voiceprc.remote import Remote
 from voiceprc.server import NO_PASSWORD
 from voiceprc.web import phones as phone_pages
-from tests.test_phones import row
+from tests.fakecucm import CONTROL_USER, Clock
 from tests.test_remote import FakePhones
 from tests.test_web import BASE, LOGIN, ORIGIN, PERSON, csrf_of, login, show, web  # noqa: F401 - web: the fixture
 
@@ -28,41 +25,27 @@ IP = "192.0.2.50"
 JSON = {**ORIGIN, "Accept": "application/json"}
 
 
-def phone(name, *lines, **fields):
-    return Phone(name, fields.get("description", f"{name} desk"), fields.get("model", "Cisco 8845"), "DP-Paris",
-                 fields.get("owner", ""), tuple(Line(i, dn) for i, dn in enumerate(lines, 1)))
-
-
-def registration(name, status="Registered", ips=(IP,)):
-    return Registration(name, status, tuple(ips), "cucm-sub1" if status == "Registered" else None, 1794900000)
+@pytest.fixture
+def site(web, monkeypatch):  # noqa: F811
+    """The config page, logged in, with four phones in CUCM: the account controls three."""
+    client, state, fake, admin = web
+    more = {"model": "Cisco 8845", "pool": "DP-Paris"}
+    fake.add_phone(CONTROLLED, IP, app_users=(CONTROL_USER,), lines=("1001", "1002"), owner="bjones", **more)
+    fake.add_phone(OTHER, "192.0.2.51", lines=("1003",), **more)
+    fake.add_phone(DOWN, app_users=(CONTROL_USER,), lines=("1004",), **more)
+    fake.add_phone(NO_IP, "192.0.2.53", app_users=(CONTROL_USER,), lines=("1005",), **{**more, "model": "Cisco 7841"})
+    fake.addresses[NO_IP]["ips"] = []
+    monkeypatch.setattr(phone_pages, "SETTLE_SECONDS", 0)
+    state.cfg = dataclasses.replace(state.cfg, phones=dataclasses.replace(state.cfg.phones, control_user=CONTROL_USER))
+    to_phones = FakePhones()
+    state.remote = Remote(to_phones)
+    assert login(client).status_code == 200
+    return client, state, admin, to_phones
 
 
 @pytest.fixture
-def site(web, monkeypatch):  # noqa: F811
-    """The config page, logged in, with four phones read from CUCM: the account controls three."""
-    client, state, _, admin = web
-    # What a page reads again when a phone is not controlled (State.reload_phones).
-    state.cucm.thing.axl.answers.update({
-        "FROM applicationuser au": [{"pk": "1", "userid": "voice-prc-remote"}],
-        "FROM applicationuserdevicemap": [{"devicename": name} for name in (CONTROLLED, DOWN, NO_IP)],
-        "FROM device d": [row(CONTROLLED, 1, "1001"), row(CONTROLLED, 2, "1002"), row(OTHER, 1, "1003"),
-                          row(DOWN, 1, "1004"), {**row(NO_IP, 1, "1005"), "modelname": "Cisco 7841"}]})
-    monkeypatch.setattr(phone_pages, "SETTLE_SECONDS", 0)
-    state.cfg = dataclasses.replace(state.cfg, phones=dataclasses.replace(state.cfg.phones,
-                                                                          control_user="voice-prc-remote"))
-    state.inventory = Inventory(
-        phones={p.key: p for p in (phone(CONTROLLED, "1001", "1002", owner="bjones"), phone(OTHER, "1003"),
-                                   phone(DOWN, "1004"), phone(NO_IP, "1005", model="Cisco 7841"))},
-        account="voice-prc-remote", kind=phones.APPLICATION, controlled=frozenset({CONTROLLED, DOWN, NO_IP}))
-    now = time.monotonic()
-    state.registrations = {reg.name: (reg, now) for reg in (
-        registration(CONTROLLED), registration(OTHER, ips=("192.0.2.51",)), registration(DOWN, "UnRegistered", ()),
-        registration(NO_IP, ips=()))}
-    state.registrations_at = now
-    fake = FakePhones()
-    state.remote = Remote(fake)
-    assert login(client).status_code == 200
-    return client, state, admin, fake
+def clock(monkeypatch):
+    return Clock(monkeypatch)
 
 
 def post(client, admin, path, headers=ORIGIN, **form):
@@ -84,27 +67,27 @@ def test_the_list_shows_every_desk_phone_its_registration_and_control(site):
     page = show(client, "/phones")
     assert page.status_code == 200
     assert [(row[0], row[5], row[6], row[7]) for row in page.rows] == [
-        (CONTROLLED, "Registered with cucm-sub1", IP, "Controlled"),
-        (OTHER, "Registered with cucm-sub1", "192.0.2.51", "Not controlled"),
+        (CONTROLLED, f"Registered with {PUBLISHER}", IP, "Controlled"),
+        (OTHER, f"Registered with {PUBLISHER}", "192.0.2.51", "Not controlled"),
         (DOWN, "UnRegistered", "", "Controlled"),
-        (NO_IP, "Registered with cucm-sub1", "", "Controlled")]
+        (NO_IP, f"Registered with {PUBLISHER}", "", "Controlled")]
     assert page.rows[0][4] == "1001 1002" and page.link(CONTROLLED) == f"{BASE}/phones/{CONTROLLED}"
     assert [kind for kind, _ in page.status] == ["info"]
     assert re.fullmatch(r"Phones read in CUCM on \d{4}-\d\d-\d\d \d\d:\d\d \S+", said(page))
     assert [row[0] for row in show(client, "/phones", field="number", op="begins", q="1003").rows] == [OTHER]
 
 
-def test_the_list_says_why_no_phone_can_be_controlled(site):
+def test_the_list_says_why_no_phone_can_be_controlled(site, clock):
     client, state, *_ = site
     fake = client.fake
-    state.inventory = dataclasses.replace(state.inventory, controlled=frozenset())
+    fake.lists["app_users"] = {}
     assert "controls no phone in CUCM" in said(show(client, "/phones"))
-    state.inventory = dataclasses.replace(state.inventory, controlled=frozenset({CONTROLLED}))
+    fake.lists["app_users"] = {CONTROL_USER: [CONTROLLED]}
+    clock.ahead += 301
     state.remote = Remote(None, why=NO_PASSWORD)
     assert "password is not set" in said(show(client, "/phones"))
-    fake.cucm["api_user"] = "voice-prc-remote"  # voice-apps' account is given this one meanwhile
-    fake.version += 1
-    asyncio.run(state.take_settings(asyncio.run(state.apps.settings())))
+    fake.set_cucm(api_user=CONTROL_USER)  # voice-apps' account is given this one meanwhile
+    take(state)
     assert "is also the CUCM account of this server's applications" in said(show(client, "/phones"))
 
 
@@ -122,7 +105,7 @@ def test_a_controlled_phone_shows_its_screen_and_its_keys(site):
     assert "Line3" not in keys_of(seen) and not seen.groups["Keys"].all(disabled=True)
     assert "A call answered, made or ended here is a real call." in seen.groups["Keys"].text
     assert seen.values["Device Name"] == CONTROLLED and seen.values["Owner User ID"] == "bjones"
-    assert seen.values["Status"] == "Registered with cucm-sub1" and seen.values["IP Address"] == IP
+    assert seen.values["Status"] == f"Registered with {PUBLISHER}" and seen.values["IP Address"] == IP
     assert seen.values["Remote Control Account"] == f"voice-prc-remote (controls {CONTROLLED})"
     # Refresh takes the screen again. The live view needs the script, which shows its button.
     assert seen.toolbar == ["Refresh", "Start Live View"] and seen.bottom == []
@@ -139,8 +122,8 @@ def test_a_controlled_phone_shows_its_screen_and_its_keys(site):
 
 @pytest.mark.parametrize("name, text", [
     (OTHER, "does not control SEP00AA00000002"),
-    (DOWN, "is not registered with CUCM (RisPort70: UnRegistered)"),
-    (NO_IP, "RisPort70 gives no IP address"),
+    (DOWN, "is not registered with CUCM (UnRegistered)"),
+    (NO_IP, "CUCM gives no IP address"),
 ])
 def test_a_phone_that_cannot_be_reached_gets_nothing(site, name, text):
     client, _, admin, fake = site
@@ -169,11 +152,55 @@ def test_a_phone_without_a_screen_to_show_keeps_its_keys(site):
     assert post(client, admin, f"{CONTROLLED}/key", headers=JSON, key="Soft1").json()["ok"] is True
 
 
-def test_registrations_too_old_are_not_trusted(site):
-    client, state, admin, fake = site
-    state.registrations = {key: (reg, time.monotonic() - 3600) for key, (reg, _) in state.registrations.items()}
+def test_a_phone_that_cucm_knows_nothing_of_is_not_registered(site):
+    client, _, admin, fake = site
+    client.fake.addresses[CONTROLLED] = {"status": "", "ips": [], "node": "", "since": 0}
+    assert show(client, "/phones").rows[0][5] == "Unknown"
     screen = client.get(f"/ui/phones/{CONTROLLED}/screen", headers={"X-CSRF-Token": csrf_of(admin)})
-    assert screen.status_code == 503 and "does not know where" in screen.json()["error"] and fake.sent == []
+    assert screen.status_code == 409 and "is not registered with CUCM (no registration known)" in screen.json()["error"]
+    assert fake.sent == []
+
+
+def test_registrations_too_old_are_not_trusted(site, clock):
+    client, _, admin, fake = site
+    token = {"X-CSRF-Token": csrf_of(admin)}
+    assert client.get(f"/ui/phones/{CONTROLLED}/screen", headers=token).status_code == 200
+    client.fake.list_problems = {"addresses": "HTTP 503"}
+    clock.ahead += 14 * 60
+    assert client.get(f"/ui/phones/{CONTROLLED}/screen", headers=token).status_code == 200
+    clock.ahead += 2 * 60
+    fake.sent.clear()
+    screen = client.get(f"/ui/phones/{CONTROLLED}/screen", headers=token)
+    assert screen.status_code == 503
+    assert screen.json()["error"] == (f"PRC does not know where {CONTROLLED} is registered: nothing is sent to it. HTTP 503.")
+    key = post(client, admin, f"{CONTROLLED}/key", headers=JSON, key="Soft1")
+    assert key.status_code == 503 and fake.sent == []
+
+
+def test_a_phone_that_moved_gets_its_requests_at_its_new_address(site, clock):
+    client, _, admin, fake = site
+    show(client, f"/phones/{CONTROLLED}")
+    client.fake.register(CONTROLLED, "192.0.2.99")
+    clock.ahead += 61
+    post(client, admin, f"{CONTROLLED}/key", headers=JSON, key="Soft1")
+    assert fake.sent == [("screenshot", IP), ("execute", "192.0.2.99", ("Key:Soft1",))]
+
+
+def test_a_phone_just_given_to_the_account_works_after_a_minute(site, clock):
+    client, _, _, fake = site
+    assert "a change shows after a minute at most" in said(show(client, f"/phones/{OTHER}"))
+    client.fake.lists["app_users"][CONTROL_USER].append(OTHER)
+    clock.ahead += 61
+    assert show(client, f"/phones/{OTHER}").status == [("info", "Status: Ready")] and len(fake.sent) == 1
+
+
+def test_nothing_is_sent_when_cucm_could_not_be_asked_after_a_refusal(site):
+    client, state, admin, fake = site
+    client.fake.set_cucm(password="")  # voice-apps no longer gives PRC its account's password
+    take(state)
+    state.remote = Remote(fake)
+    key = post(client, admin, f"{CONTROLLED}/key", headers=JSON, key="Soft1")
+    assert key.status_code == 503 and "gives PRC no CUCM account" in key.json()["text"] and fake.sent == []
 
 
 def test_a_phone_not_in_cucm_is_not_found(site):
@@ -287,9 +314,13 @@ def test_the_live_view_says_when_voice_apps_does_not_answer(site):
     assert fake.sent == []
 
 
-def test_the_pages_work_before_the_phones_are_read(site):
+def test_the_pages_work_before_the_phones_are_read(site, monkeypatch):
     client, state, admin, fake = site
-    state.inventory = None
+
+    async def nothing(*args, **kwargs):  # CUCM has not answered voice-apps yet
+        return ""
+
+    monkeypatch.setattr(state.common, "read", nothing)
     listing = client.get("/ui/phones")
     assert listing.status_code == 200
     assert read(listing).status == [
@@ -316,41 +347,54 @@ def test_the_script_handles_every_answer_of_the_server():
     assert "innerHTML" not in script and "eval(" not in script
 
 
-def test_the_list_says_that_the_registrations_are_not_read_yet(site):
+def test_the_list_says_that_the_registrations_are_not_read_yet(site, monkeypatch):
     client, state, _, _ = site
-    state.registrations, state.registrations_at = {}, None
+    real = state.common.locate
+
+    async def nothing(*args, **kwargs):
+        return ""
+
+    monkeypatch.setattr(state.common, "locate", nothing)
     page = read(client.get("/ui/phones"))
-    assert ("warning", phone_pages.NOT_REGISTERED_YET) in page.status
-    state.registrations_at = time.monotonic()
+    assert ("warning", phone_pages.NOT_REGISTERED_YET) in page.status and page.rows[0][5] == "Unknown"
+    monkeypatch.setattr(state.common, "locate", real)
     assert phone_pages.NOT_REGISTERED_YET not in said(read(client.get("/ui/phones")))
 
 
 def test_an_empty_list_says_whether_the_phones_were_read(site):
     client, state, _, _ = site
-    state.inventory = dataclasses.replace(state.inventory, phones={})
-    assert phone_pages.NO_PHONE in client.get("/ui/phones").text
-    state.inventory = None
+    client.fake.list_problems = {"phones": "HTTP 503"}
     assert phone_pages.NO_PHONE_YET in client.get("/ui/phones").text
+    client.fake.list_problems, client.fake.lists["phones"] = {}, []
+    state._missed.clear()
+    assert phone_pages.NO_PHONE in client.get("/ui/phones").text
 
 
 def test_the_list_says_why_the_phones_were_never_read(site):
-    client, state, _, _ = site
-    state.inventory = None
+    client, _, admin, _ = site
+    client.fake.list_problems = {"phones": "CUCM accepts the account, but not its reading"}
+    page = show(client, "/phones")
+    assert page.status == [("error", "The phones and who controls them cannot be read in CUCM now. CUCM accepts the "
+                                     "account, but not its reading. Voice Apps, which reads them, tries again.")]
+    key = post(client, admin, f"{CONTROLLED}/key", headers=JSON, key="Soft1")
+    assert key.status_code == 503 and key.json()["text"] == "CUCM accepts the account, but not its reading."
 
-    async def fault():
-        raise soap.CucmFault("no SELECT permission")
 
-    async def forbidden():
-        raise soap.CucmForbidden("HTTP 403")
+def test_the_list_says_why_the_phones_are_not_read_again(site, clock):
+    client, *_ = site
+    show(client, "/phones")
+    clock.ahead += 301
+    client.fake.list_problems = {"people": "HTTP 503", "addresses": "CUCM server(s) that said nothing: cucm-sub2"}
+    page = show(client, "/phones")
+    assert [kind for kind, _ in page.status] == ["error", "error", "info"] and page.rows[0][0] == CONTROLLED
+    assert "CUCM does not say now where all the phones are registered. CUCM server(s) that said nothing: cucm-sub2." in said(page)
 
-    for _ in range(4):
-        asyncio.run(state._once("phones", 300, fault))
-    asyncio.run(state._once("registrations", 60, forbidden))
+
+def test_the_list_says_when_voice_apps_does_not_give_the_phones(site):
+    client, *_ = site
+    client.fake.gives_phones = False
     text = said(show(client, "/phones"))
-    assert "Reading the phones in CUCM fails (4 tries). CUCM accepts the account voice-apps-api, but refuses its " \
-           "reading of the phones (no SELECT permission): give it “Standard AXL API Access”" in text
-    assert "Reading in CUCM where the phones are registered fails (1 try). CUCM accepts the account voice-apps-api" in text
-    assert "“Standard SERVICEABILITY Read Only”" in text and "refresh the page in a moment" not in text
+    assert "this application may not have CUCM's phones" in text and "cucm_phones must be true" in text
 
 
 def test_the_list_says_when_the_remote_control_is_paused_and_no_longer_after(site):
@@ -364,11 +408,12 @@ def test_the_list_says_when_the_remote_control_is_paused_and_no_longer_after(sit
     assert "sends nothing to the phones" not in said(show(client, "/phones"))
 
 
-def test_the_call_keys_follow_the_phones_model(site):
-    client, state, _, _ = site
+def test_the_call_keys_follow_the_phones_model(site, clock):
+    client, *_ = site
     fixed = keys_of(show(client, f"/phones/{CONTROLLED}"))  # a Cisco 8845
     assert "FixedFeature1" in fixed and "FixedFeature3" in fixed and "Hold" not in fixed
-    state.registrations[NO_IP] = (registration(NO_IP, ips=("192.0.2.53",)), time.monotonic())
+    client.fake.register(NO_IP, "192.0.2.53")
+    clock.ahead += 61
     other = keys_of(show(client, f"/phones/{NO_IP}"))  # a Cisco 7841
     assert "Hold" in other and "FixedFeature1" not in other
 
@@ -402,43 +447,44 @@ def test_every_page_says_when_cucm_is_not_set_up(site):
 
 
 def test_while_cucm_refuses_the_password_the_phones_stay_and_the_pages_say_when_it_is_tried_again(site):
-    """The screens and keys do not need voice-apps' account: they go on with the phones as last read."""
+    """PRC's own questions to CUCM wait; the phones, that voice-apps reads, and their screens and keys go on."""
     client, state, admin, fake = site
     guard = state.cucm.thing.guard
     guard.refused, guard._refused_at = "HTTP 401", guard._clock()
-
-    async def refused():
-        raise soap.CucmAuthError("HTTP 401", retry_in=2100.0)
-
-    asyncio.run(state._once("phones", 300, refused))
     page = show(client, "/phones")
     text = said(page)
     assert page.status_code == 200 and page.rows[0][0] == CONTROLLED
     assert "CUCM refuses the password of the account voice-apps-api (locked?)" in text
-    assert re.search(r"will try again at \d\d:\d\d\. If it changed in CUCM, save the new one on Voice Apps Admin", text)
-    assert text.count("CUCM refuses the") == 1  # said once, not for each job too
+    assert re.search(r"does not ask CUCM again before \d\d:\d\d\. If the password changed in CUCM, save the new one on", text)
     assert client.get(f"/ui/phones/{CONTROLLED}").status_code == 200
     assert post(client, admin, f"{CONTROLLED}/key", headers=JSON, key="Soft1").status_code == 200
     assert len(fake.sent) == 2
 
 
-def test_once_the_registrations_are_too_old_nothing_is_sent_and_the_reason_is_given(site):
-    """They are read with the account that CUCM refuses (help topic “CUCM Settings”: 15 minutes)."""
+def test_a_refused_phone_that_cucm_no_longer_gives_to_the_account(site, clock):
+    """CUCM itself is asked, and is believed before the lists: the other phones go on."""
     client, state, admin, fake = site
-    guard = state.cucm.thing.guard
-    guard.refused, guard._refused_at = "HTTP 401", guard._clock()
-    state.registrations = {name: (reg, at - 16 * 60) for name, (reg, at) in state.registrations.items()}
+    state.remote.still_controls = state.still_controls
+    show(client, "/phones")
+    state.cucm.thing.axl.answers |= {"FROM applicationuser au": [{"pk": "1", "userid": CONTROL_USER}],
+                                     "FROM applicationuserdevicemap": [{"devicename": OTHER}]}
+    fake.answer = PhoneRefused("HTTP 401")
     key = post(client, admin, f"{CONTROLLED}/key", headers=JSON, key="Soft1")
-    assert key.status_code == 503 and fake.sent == []
-    assert "cannot read CUCM now, and no longer knows where SEP00AA00000001 is registered" in key.json()["text"]
+    assert key.status_code == 409 and "no longer controls it" in key.json()["text"]
+    fake.answer = None
+    clock.ahead += 1
+    page = show(client, "/phones")
+    assert [row[7] for row in page.rows] == ["Not controlled", "Controlled", "Not controlled", "Not controlled"]
+    assert show(client, f"/phones/{CONTROLLED}").status[0][0] == "error" and len(fake.sent) == 1
+    assert show(client, f"/phones/{OTHER}").status == [("info", "Status: Ready")]
 
 
 def test_a_phone_page_open_while_another_cucm_is_set(site, monkeypatch):
     """The phones are dropped while the page asks for a phone again: back to the list, never an error."""
     client, state, admin, fake = site
 
-    async def reload():
+    async def look_up(name):
         state.inventory = None
 
-    monkeypatch.setattr(state, "reload_phones", reload)
+    monkeypatch.setattr(state, "look_up", look_up)
     assert client.get("/ui/phones/SEP00AA0000FFFF").headers["location"] == f"{BASE}/phones" and fake.sent == []

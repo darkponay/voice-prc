@@ -2,8 +2,8 @@
 
     voice-prc settings                   every setting the config page sets: its value, and where it comes from (the
                                          config page or the default); the remote control account's password: where only
-    voice-prc check                      test the host's common login (voice-apps), CUCM as PRC reads it (AXL, the
-                                         phones, RisPort70) and the database. --login: without CUCM
+    voice-prc check                      test the host's common login (voice-apps), the remote control account in CUCM,
+                                         the phones as voice-apps gives them, and the database. --login: without CUCM
     voice-prc phones [TEXT]              the desk phones (all, or those whose name, description or number holds
                                          TEXT): their registration and whether the remote control account controls
                                          them
@@ -24,6 +24,7 @@ import math
 import os
 import sqlite3
 import sys
+import time
 from collections import Counter
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
@@ -31,7 +32,7 @@ from pathlib import Path
 from typing import Any
 
 import httpx
-from voiceapps_client import VoiceApps, Settings, Unavailable
+from voiceapps_client import Refused, Settings, Unavailable, VoiceApps
 
 from voiceprc import config as config_mod
 from voiceprc.config import (
@@ -44,16 +45,30 @@ from voiceprc.config import (
     setting_menu,
 )
 from voiceprc.cucm.clients import BAD_CERTIFICATE, CucmClients, CucmNotSet, missing
-from voiceprc.cucm.explain import CONNECTION, PHONES, REGISTRATIONS, explain
-from voiceprc.cucm.phones import Inventory, account_problem, load_inventory
-from voiceprc.cucm.risport import Selection
+from voiceprc.cucm.common import CommonPhones
+from voiceprc.cucm.explain import ACCOUNT, CONNECTION, explain
+from voiceprc.cucm.phones import KINDS, Account, Inventory, Registration, account_problem, read_account
 from voiceprc.cucm.soap import AuthGuard, CucmError
 from voiceprc.phone.client import PhoneClient
 from voiceprc.remote import FailureBook, Remote, RemoteError
-from voiceprc.server import APP, REMOTE_PASSWORD, State, account_off, create_app, kept_settings, remote_account
+from voiceprc.server import (
+    ADDRESS_AGE,
+    APP,
+    NEW_AGE,
+    NOT_GIVEN,
+    REMOTE_PASSWORD,
+    State,
+    account_off,
+    create_app,
+    kept_settings,
+    remote_account,
+)
 from voiceprc.store import Store, StoreError
 
 log = logging.getLogger("voiceprc")
+
+READ_SECONDS = 15.0  # a command waits this long for one answer of voice-apps about the phones
+FIRST_READ_SECONDS = 45.0  # and this long in all, when voice-apps never read them
 
 
 # ----- the config page's settings ------------------------------------------
@@ -152,6 +167,8 @@ class Context:
         self._cucm: CucmClients | None = None
         self._store: Store | None = None
         self._shared: Settings | None = None
+        self._common: CommonPhones | None = None
+        self.warnings: list[str] = []  # what voice-apps could not read again in CUCM: what is shown is older
         self.login_problem = ""  # voice-apps did not answer: why (once shared() was called)
 
     @property
@@ -178,7 +195,7 @@ class Context:
         return self._shared
 
     async def cucm(self) -> CucmClients:
-        """CUCM's clients, with voice-apps' account. Raises CucmNotSet."""
+        """PRC's own client of CUCM, with voice-apps' account. Raises CucmNotSet."""
         if self._cucm is None:
             shared = await self.shared()
             why = missing(shared)
@@ -190,16 +207,41 @@ class Context:
                 raise CucmNotSet(BAD_CERTIFICATE.format(reason=exc)) from None
         return self._cucm
 
-    async def inventory(self) -> Inventory:
-        """The desk phones and what the remote control account controls."""
+    async def account(self) -> Account:
+        """What CUCM itself says of the remote control account."""
         cucm = await self.cucm()
-        with _said(cucm, PHONES):
-            return await load_inventory(cucm.axl, self.cfg.phones.control_user)
+        with _said(cucm, ACCOUNT):
+            return await read_account(cucm.axl, self.cfg.phones.control_user, cucm.publisher)
 
-    async def registrations(self, names: list[str]) -> Selection:
-        cucm = await self.cucm()
-        with _said(cucm, REGISTRATIONS):
-            return await cucm.ris.select(names)
+    async def inventory(self) -> Inventory:
+        """The desk phones and what the remote control account controls, as voice-apps reads them in CUCM."""
+        shared = await self.shared()
+        if not shared.publisher:
+            raise CucmNotSet(missing(shared))
+        if self._common is None:
+            self._common = CommonPhones(self.apps)
+        give_up = time.monotonic() + FIRST_READ_SECONDS
+        while True:
+            with _given():
+                problem = await self._common.read(NEW_AGE, wait=READ_SECONDS)
+            inventory = self._common.inventory(shared.publisher, self.cfg.phones.control_user, None)
+            if inventory is not None:
+                if problem:
+                    self.warnings.append(f"the phones could not be read again in CUCM: {problem}")
+                return inventory
+            if problem or time.monotonic() >= give_up:
+                raise CucmProblem(f"voice-apps has not read the phones in CUCM yet: {problem or 'try again in a moment'}")
+            await asyncio.sleep(1)
+
+    async def registrations(self, names: list[str]) -> dict[str, Registration]:
+        """Where these phones are registered, by name; without the ones that nobody knows of. After inventory()."""
+        with _given():
+            problem = await self._common.locate(names, ADDRESS_AGE, wait=READ_SECONDS)
+        if problem:
+            self.warnings.append(f"where the phones are registered: {problem}")
+        publisher = (await self.shared()).publisher
+        found = {name: self._common.registration(name, publisher) for name in names}
+        return {name: reg for name, reg in found.items() if reg is not None}
 
     async def aclose(self) -> None:
         for client in (self._apps, self._cucm):
@@ -216,6 +258,23 @@ def _said(cucm: CucmClients, doing: str) -> Iterator[None]:
         yield
     except (CucmError, httpx.HTTPError, httpx.InvalidURL) as exc:
         raise CucmProblem(explain(exc, doing, host=cucm.publisher, user=cucm.user, version=cucm.version)) from exc
+
+
+@contextmanager
+def _given() -> Iterator[None]:
+    """A refusal of voice-apps to give CUCM's phones, as the pages say it."""
+    try:
+        yield
+    except Unavailable as exc:
+        raise CucmProblem(str(exc)) from exc
+    except Refused as exc:
+        raise CucmProblem(NOT_GIVEN.format(reason=exc)) from exc
+
+
+def _warn(ctx: Context, indent: str = "") -> None:
+    for warning in ctx.warnings:
+        print(f"{indent}WARNING: {warning}")
+    ctx.warnings.clear()
 
 
 # ----- the commands ---------------------------------------------------------
@@ -248,7 +307,7 @@ async def cmd_settings(cfg: Config, args: argparse.Namespace, ctx: Context) -> i
 
 
 async def cmd_check(cfg: Config, args: argparse.Namespace, ctx: Context) -> int:
-    """Test the host's common login (voice-apps), CUCM as PRC reads it, and the database; 1 when something
+    """Test the host's common login (voice-apps), CUCM as PRC uses it, and the database; 1 when something
     does not work. --login: not CUCM. The installer asks that several times in a row, and each time the account's
     password would be sent."""
     print(f"Configuration  {cfg.path}")
@@ -266,35 +325,46 @@ async def cmd_check(cfg: Config, args: argparse.Namespace, ctx: Context) -> int:
     if not args.login:
         if ctx.login_problem and shared.version:
             print("CUCM           with the settings that voice-apps gave last:")
-        try:
-            await _check_cucm(cfg, ctx)
-        except (CucmNotSet, CucmProblem) as exc:
-            print(f"CUCM           {exc}")
-            works = False
+        # PRC's own questions to CUCM, then what it gets from voice-apps: one may work without the other.
+        steps = [("CUCM", _check_account)] + ([("Phones", _check_phones)] if shared.publisher and works else [])
+        for name, step in steps:
+            try:
+                await step(cfg, ctx)
+            except (CucmNotSet, CucmProblem) as exc:
+                print(f"{name:<14} {exc}")
+                works = False
     # Opened by the settings above, or here.
     print(f"Database       {ctx.store.path}: OK")
     return 0 if works else 1
 
 
-async def _check_cucm(cfg: Config, ctx: Context) -> None:
-    """voice-prc check's CUCM part: AXL, the phones, RisPort70. Each needs roles of its own."""
+async def _check_account(cfg: Config, ctx: Context) -> None:
+    """voice-prc check: PRC's own questions to CUCM (AXL), about the remote control account."""
     cucm = await ctx.cucm()
     with _said(cucm, CONNECTION):
         version = await cucm.axl.ccm_version()
     print(f"AXL            {cucm.axl.url}  OK as {cucm.user}, CUCM {version}")
-
-    inventory = await ctx.inventory()
-    print(f"Phones         {len(inventory.phones)} desk phone(s) in CUCM, {inventory.controlled_phones} controlled by "
-          f"the remote control account {cfg.phones.control_user or '(none)'} ({REMOTE_MENU})")
-    problem = account_off(remote_account(cfg, ctx.store, await ctx.shared())[2], inventory)
+    account = await ctx.account()
+    if account.usable:
+        print(f"Account        {account.user} ({REMOTE_MENU}): {KINDS[account.kind]}, {len(account.controlled)} desk phone(s) "
+              "among its Controlled Devices")
+    else:
+        print(f"Account        {account.user or 'none'} ({REMOTE_MENU})")
+    problem = account_off(remote_account(cfg, ctx.store, await ctx.shared())[2], account)
     if problem:
         print(f"               WARNING: {problem}")
+
+
+async def _check_phones(cfg: Config, ctx: Context) -> None:
+    """voice-prc check: the phones, as voice-apps gives them."""
+    inventory = await ctx.inventory()
+    print(f"Phones         {len(inventory.phones)} desk phone(s) in CUCM, {inventory.controlled_phones} controlled by the "
+          "remote control account, as voice-apps reads them")
     if inventory.phones:
-        selection = await ctx.registrations([phone.name for phone in inventory.phones.values()])
-        registered = sum(1 for reg in selection.devices.values() if reg.registered)
-        print(f"RisPort70      {cucm.ris.nodes[0]}  OK: {registered} of the {len(inventory.phones)} desk phones registered")
-        for problem in selection.problems:
-            print(f"               WARNING: {problem}")
+        found = await ctx.registrations([phone.name for phone in inventory.phones.values()])
+        print(f"Addresses      {sum(1 for reg in found.values() if reg.registered)} of the {len(inventory.phones)} desk phones "
+              "registered")
+    _warn(ctx, " " * 15)
 
 
 async def cmd_phones(cfg: Config, args: argparse.Namespace, ctx: Context) -> int:
@@ -305,10 +375,10 @@ async def cmd_phones(cfg: Config, args: argparse.Namespace, ctx: Context) -> int
     phones = [phone for phone in sorted(inventory.phones.values(), key=lambda p: p.key)
               if not text or text in phone.name.casefold() or text in phone.description.casefold()
               or any(text in line.dn.casefold() for line in phone.lines)]
-    selection = await ctx.registrations([phone.name for phone in phones]) if phones else None
+    found = await ctx.registrations([phone.name for phone in phones]) if phones else {}
     for phone in phones:
-        reg = selection.devices.get(phone.key) if selection is not None else None
-        where = f"{reg.status} {', '.join(reg.ips) or '-'}" if reg is not None else "not known to RisPort70"
+        reg = found.get(phone.name)
+        where = f"{reg.status} {', '.join(reg.ips) or '-'}" if reg is not None and reg.status else "no registration known"
         control = "controlled" if inventory.controls(phone.name) else "NOT controlled"
         print(f"{phone.name:<16} {phone.model:<24} {where:<34} {control:<15} {phone.numbers or '-'}  {phone.description}")
     print(f"{len(phones)} of {len(inventory.phones)} desk phone(s); remote control account: "
@@ -316,6 +386,7 @@ async def cmd_phones(cfg: Config, args: argparse.Namespace, ctx: Context) -> int
     problem = account_problem(inventory)
     if problem:
         print(f"WARNING: {problem}")
+    _warn(ctx)
     return 0
 
 
@@ -331,9 +402,10 @@ async def cmd_screenshot(cfg: Config, args: argparse.Namespace, ctx: Context) ->
         print(f"error: {account_problem(inventory) or f'the remote control account does not control {phone.name}'}",
               file=sys.stderr)
         return 1
-    reg = (await ctx.registrations([phone.name])).devices.get(phone.key)
+    reg = (await ctx.registrations([phone.name])).get(phone.name)
     if reg is None or not reg.registered or not reg.ips:
-        print(f"error: {phone.name} is not registered with CUCM", file=sys.stderr)
+        why = "; ".join(ctx.warnings)
+        print(f"error: {phone.name} is not registered with CUCM{f' ({why})' if why else ''}", file=sys.stderr)
         return 1
     user, password, why = remote_account(cfg, ctx.store, await ctx.shared())
     if why:
@@ -441,7 +513,7 @@ def _parser() -> argparse.ArgumentParser:
     sub.add_parser(
         "settings", help="every setting the config page sets: its value and where it comes from (never a password)"
     ).set_defaults(func=cmd_settings)
-    p = sub.add_parser("check", help="test the common login (voice-apps), CUCM and the database")
+    p = sub.add_parser("check", help="test the common login (voice-apps), CUCM, the phones and the database")
     p.add_argument("--login", action="store_true",
                    help="only the login and the database: nothing is sent to CUCM (the installer uses it)")
     p.set_defaults(func=cmd_check)

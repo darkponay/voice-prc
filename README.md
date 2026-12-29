@@ -41,18 +41,20 @@ The phone's screen in this picture is the one of Cisco's Phone Guide for the 796
 ## How it works
 
 ```
-administrator's browser ── HTTPS ── Apache ── PRC ── AXL, RisPort70 ── CUCM publisher
-                                               │                              ▲
-                                               └── HTTP (port 80) ── phone ───┘ authenticate.jsp
-                                                   /CGI/Screenshot              (the phone checks
-                                                   /CGI/Execute                  the account)
+administrator's browser ── HTTPS ── Apache ── PRC ── Voice Apps ── AXL, RisPort70 ── CUCM publisher
+                                               │                                            ▲
+                                               └── HTTP (port 80) ── phone ─────────────────┘ authenticate.jsp
+                                                   /CGI/Screenshot                            (the phone checks
+                                                   /CGI/Execute                                the account)
 ```
 
-PRC reads the phones in CUCM (AXL), and where each one is registered (RisPort70). The phone's own web server does the
-rest: it sends a picture of its screen, and it takes the keys to press.
+PRC gets the phones from Voice Apps, which reads them in CUCM once for all the applications: their description and who
+controls them (AXL), and where each one is registered (RisPort70). The phone's own web server does the rest: it sends a
+picture of its screen, and it takes the keys to press.
 
 A phone obeys only a CUCM account that controls it. This is the **remote control account**, which you create in CUCM for
-PRC. At each request, the phone asks CUCM whether the account and its password are right.
+PRC. At each request, the phone asks CUCM whether the account and its password are right. PRC itself asks CUCM (AXL)
+only about this account: when you save it or test it, and when a phone refuses it.
 
 It is installed by [Voice Apps](https://github.com/darkponay/voice-apps), next to the other applications of the same
 server, and shares their login page and their menu.
@@ -71,5 +73,5 @@ The pages have their own help: **Help > Contents**, and **Help > This Page**.
 
 ## Status
 
-> PRC 0.3.0. It was installed on a Debian 13 server. Its screens and its keys were tested with simulated phones only:
+> PRC 0.4.0. It needs Voice Apps 1.4.1 or later. Its screens and its keys were tested with simulated phones only:
 > see [what was not tested](docs/develop.md#not-tested).

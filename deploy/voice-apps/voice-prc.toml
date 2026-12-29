@@ -1,3 +1,5 @@
 # PRC on this host (voice-apps' preset gives its name, its address and its right to the CUCM account's password).
 # Written by PRC's deploy/install.sh.
 shared_login = true
+# CUCM's phones, who controls them and where they are registered: voice-apps reads them for PRC.
+cucm_phones = true

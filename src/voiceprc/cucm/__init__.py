@@ -1,2 +1,3 @@
-"""Read-only access to CUCM: its desk phones and the remote control account (AXL SQL), where the phones are registered
-(RisPort70), and that account's password's check, as the phones do it."""
+"""CUCM, read-only: its desk phones and where they are registered, as Voice Apps reads them for every application of the
+host (common.py); what the remote control account is, asked of CUCM itself (phones.py, AXL); and that account's password's
+check, as the phones do it (authurl.py)."""

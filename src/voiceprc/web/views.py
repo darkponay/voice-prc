@@ -60,9 +60,9 @@ NOTICE = "PRC shows the screen of Cisco IP phones and presses their keys, from t
 HTTPS_HEADER = "x-voice-prc-https"
 SHEET = "/static/voice-prc.css"
 
-CUCM_REFUSES = ("CUCM refuses the password of the account {user} (locked?): PRC no longer reads CUCM and will try "
-                "again at {time}. If it changed in CUCM, save the new one on Voice Apps Administration (CUCM Settings): "
-                "PRC then uses it at once.")
+CUCM_REFUSES = ("CUCM refuses the password of the account {user} (locked?): PRC cannot check the remote control account, "
+                "and does not ask CUCM again before {time}. If the password changed in CUCM, save the new one on Voice Apps "
+                "Administration (CUCM Settings): PRC then uses it at once.")
 
 
 def version() -> str:
@@ -147,7 +147,7 @@ class AdminViews(SettingsPages, PhonePages, PageKit, CommonPages):
         return {"fields": settings.FIELDS}
 
     def _cucm_notice(self) -> str | None:
-        """While PRC cannot read CUCM: why, and until when (voice-apps gives no way in, or CUCM refuses
+        """While PRC cannot ask CUCM itself: why, and until when (voice-apps gives no way in, or CUCM refuses
         its account)."""
         if self.state.cucm is None:
             return self.state.cucm_missing
@@ -161,7 +161,7 @@ class AdminViews(SettingsPages, PhonePages, PageKit, CommonPages):
 
     async def about(self, request: Request) -> Response:
         """The page after login, as CUCM's showHome.do: the version, what PRC is installed
-        on, its last successful read of CUCM (CUCM's: its last backup), and the administrator's previous login."""
+        on, when the phones it shows were read in CUCM (CUCM's: its last backup), and the administrator's previous login."""
         session, refused = await self._guard(request, post=False)
         if refused is not None:
             return refused
@@ -172,12 +172,12 @@ class AdminViews(SettingsPages, PhonePages, PageKit, CommonPages):
         ])
 
     def _last_read(self) -> str:
-        """What PRC reads in CUCM: the phones."""
+        """What PRC shows of CUCM: the phones."""
         seconds = self.state.phones_age()
         if seconds is not None:
             return texts.age(time.time() - seconds)
-        if self.state.cucm is None:
+        if not self.state.cucm_known:
             return "none yet (see Status)"
-        if (self.state.jobs.get("phones") or {}).get("error"):  # every read failed so far (the job keeps its last error)
+        if self.state.trouble.get("phones"):  # every read failed so far
             return "none yet (the reads fail: see Device > Phone)"
         return "none yet (the service is starting)"

@@ -1,4 +1,4 @@
-"""Minimal SOAP 1.1 helpers shared by the AXL and RisPort70 clients.
+"""Minimal SOAP 1.1 helpers for the AXL client.
 
 We only need a handful of operations, so requests are written by hand instead of
 loading Cisco's WSDL files (which are large and must be downloaded from CUCM).
@@ -46,7 +46,7 @@ class CucmForbidden(CucmError):
 
 
 class AuthGuard:
-    """Shared by the AXL and RisPort70 clients (same API user). Each refused
+    """For the AXL client, and the one that replaces it with the same API user. Each refused
     attempt counts toward the account's lockout, in CUCM or, for a user synced
     from LDAP, in AD. So once CUCM has refused the password, nothing is sent for
     AUTH_RETRY_SECONDS; then ONE request tries again (requests go one at a time,
@@ -105,7 +105,7 @@ class AuthGuard:
 
 
 class CucmRateLimited(CucmError):
-    """CUCM throttled the request (HTTP 503 or RisPort 'RateControl' fault)."""
+    """CUCM throttled the request (HTTP 503, or a "try again later" fault)."""
 
 
 class CucmSessionExpired(CucmError):
@@ -209,7 +209,7 @@ async def post(client: httpx.AsyncClient, url: str, action: str, body: bytes) ->
     if fault is not None:
         code = child_text(fault, "faultcode") or ""
         message = child_text(fault, "faultstring") or ""
-        if "RateControl" in code or any(text in message for text in _RETRYABLE_FAULTS):
+        if any(text in message for text in _RETRYABLE_FAULTS):
             raise CucmRateLimited(f"{code}: {message}")
         if "Query request too large" in message:
             hint = re.search(r"less than\s+(\d+)", message)

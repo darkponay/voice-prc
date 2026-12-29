@@ -1,4 +1,4 @@
-"""voice-apps' settings, taken while the service runs: CUCM's clients replaced without a restart, the reads in progress, the
+"""voice-apps' settings, taken while the service runs: CUCM's client replaced without a restart, the reads in progress, the
 memory of a refused password, a start without voice-apps, a CUCM that is not set up; and the remote control account, applied
 as soon as it is saved (inuse.py, cucm/clients.py, server.State)."""
 
@@ -20,8 +20,7 @@ from voiceprc.cucm import clients as clients_module
 from voiceprc.cucm import phones
 from voiceprc.cucm.axl import AxlClient
 from voiceprc.cucm.clients import CucmClients, CucmNotSet, Guards, connection, missing
-from voiceprc.cucm.risport import RisClient, Selection
-from voiceprc.cucm.soap import AUTH_RETRY_SECONDS
+from voiceprc.cucm.soap import AUTH_RETRY_SECONDS, CucmAuthError
 from voiceprc.inuse import InUse
 from voiceprc.server import NO_PASSWORD, State, kept_settings
 from tests.fakecucm import (
@@ -29,28 +28,17 @@ from tests.fakecucm import (
     API_USER,
     CONTROL_PASSWORD,
     CONTROL_USER,
-    Axl,
     FakeCucm,
-    Ris,
+    controlling,
+    fill,
     make_state,
     settings_of,
 )
-from tests.test_phone_web import registration
-from tests.test_phones import row
 from tests.test_remote import FakePhones
 
 PHONE, OTHER = "SEP00AA00000001", "SEP00AA00000002"
 OTHER_PUBLISHER = "other-pub.example.test"
 CONTROL = {"phones.control_user": CONTROL_USER}
-
-
-def cluster(*names, controlled=()):
-    """A CUCM with these phones, all registered."""
-    axl = Axl(rows=[row(n, 1, "1001") for n in names], apps=[{"pk": "1", "userid": CONTROL_USER}],
-              app_devices=[{"devicename": n} for n in controlled])
-    ris = Ris()
-    ris.answers = [Selection({n: registration(n) for n in names})] * 20
-    return axl, ris
 
 
 async def until(condition):
@@ -86,7 +74,7 @@ async def saved(state, fake, **values):
 
 @pytest.fixture
 def fake():
-    return FakeVoiceApps("voice-prc", password=True, timezone="Europe/Paris")
+    return fill(FakeVoiceApps("voice-prc", password=True, phones=True, timezone="Europe/Paris"), PHONE, controlled=[PHONE])
 
 
 @pytest.fixture
@@ -95,7 +83,7 @@ def make(tmp_path, fake):
     made = []
 
     def make(cucm=None, **more):
-        made.append(make_state(tmp_path, fake=fake, cucm=cucm or FakeCucm(*cluster(PHONE, controlled=[PHONE])), **more))
+        made.append(make_state(tmp_path, fake=fake, cucm=cucm or FakeCucm(controlling(PHONE)), **more))
         return made[-1]
 
     yield make
@@ -142,7 +130,7 @@ def test_the_clients_are_made_of_voice_apps_settings(fake):
     settings = settings_of(fake)
     clients = CucmClients(settings, Guards().of(settings))
     assert clients.axl.url == f"https://{PUBLISHER}:8443/axl/" and clients.axl.version == "15.0"
-    assert clients.ris.nodes == (PUBLISHER,) and clients.axl._guard is clients.ris._guard is clients.guard
+    assert clients.axl._guard is clients.guard
     basic = clients.axl._http.headers.get("Authorization") or ""
     assert not basic or base64.b64decode(basic[6:]).decode() == f"{API_USER}:{API_PASSWORD}"
     asyncio.run(clients.aclose())
@@ -191,7 +179,7 @@ def test_a_refused_password_is_remembered_whatever_the_clients():
 # ----- the settings change while the service runs -----------------------------------------------
 
 
-def test_the_first_start_reads_cucm_as_soon_as_voice_apps_gives_its_settings(make, fake, caplog):
+def test_the_first_start_shows_the_phones_as_soon_as_voice_apps_gives_its_settings(make, fake, caplog):
     caplog.set_level(logging.INFO)
     fake.down = True
     state = make(told=False)
@@ -199,11 +187,11 @@ def test_the_first_start_reads_cucm_as_soon_as_voice_apps_gives_its_settings(mak
     assert state.health()["ready"] is False and state.health()["CUCM"] == clients_module.NOT_TOLD
 
     async def work():
-        await until(lambda: "waiting" in state.jobs.get("phones", {}))
-        assert "failures" not in state.jobs["phones"]
+        await asyncio.sleep(0.05)
+        assert fake.questions == [] and state.trouble == {}  # nothing to ask yet, and no failure
         fake.down = False
         await state.take_settings(await state.apps.settings())  # what the watch does at its next try
-        await until(lambda: state.registrations_at is not None)
+        await until(lambda: state.inventory is not None)
         assert state.health()["ready"] is True and state.health()["phones"] == 1
         assert state.health()["CUCM"] == "set up"
 
@@ -212,17 +200,18 @@ def test_the_first_start_reads_cucm_as_soon_as_voice_apps_gives_its_settings(mak
     assert "account voice-apps-api, time zone Europe/Paris" in caplog.text and API_PASSWORD not in caplog.text
 
 
-def test_a_start_without_voice_apps_reads_cucm_with_the_settings_it_last_gave(make, fake):
+def test_a_start_without_voice_apps_uses_the_settings_it_last_gave(make, fake):
     state = make()
     fake.down = True
 
     async def work():
-        await until(lambda: state.registrations_at is not None)
-        assert state.inventory.phones and state.cucm.thing.publisher == PUBLISHER
+        await until(lambda: state.trouble.get("phones"))
+        assert state.cucm.thing.publisher == PUBLISHER and state.inventory is None  # Voice Apps alone gives the phones
         assert state.health()["login (voice-apps)"] == "does not answer" and state.health()["ready"] is False
         fake.down = False
         fake.set_cucm()  # it answers again, with the same settings of CUCM: the watch's next question
         await state.take_settings(await state.apps.settings())
+        await until(lambda: state.inventory is not None)
         assert state._make_clients.closed == [False] and state.health()["ready"] is True
 
     running(state, work)
@@ -234,119 +223,78 @@ def test_settings_kept_that_cannot_be_read_are_asked_again(make, caplog):
     assert kept_settings(state.store) == Settings() and "are not readable" in caplog.text
 
 
-def test_a_new_password_replaces_the_clients_and_the_read_in_progress_ends_with_the_old_ones(make, fake):
-    cucm = FakeCucm(*cluster(PHONE, controlled=[PHONE]))
-    state = make(cucm)
+def test_a_new_password_replaces_the_client_and_the_read_in_progress_ends_with_the_old_one(make, fake):
+    cucm = FakeCucm(controlling(PHONE))
+    state = make(cucm, settings=CONTROL)
 
     async def work():
-        await until(lambda: state.registrations_at is not None)
+        await until(lambda: state.inventory is not None)
         cucm.axl.gate = asyncio.Event()
-        reading = asyncio.create_task(state.load_phones())
+        asking = asyncio.create_task(state.still_controls(PHONE))
         await settle()
-        read_at = state.inventory.loaded_at
         await saved(state, fake, password="New-Pa55word!")
         old, new = cucm.made
         assert (old.password, new.password) == (API_PASSWORD, "New-Pa55word!")
         assert state.cucm.thing is new and not old.closed  # its read is not cut
         assert state.inventory.phones  # and the pages keep the phones meanwhile
         cucm.axl.gate.set()
-        await reading
+        assert await asking is True
         assert old.closed and not new.closed
-        await until(lambda: state.inventory.loaded_at > read_at and "ok_at" in state.jobs["phones"])
 
     running(state, work)
 
 
-def test_the_jobs_read_again_at_once_when_the_settings_change(make, fake):
-    cucm = FakeCucm(*cluster(PHONE, controlled=[PHONE]))
+def test_the_time_zone_alone_keeps_the_client(make, fake):
+    cucm = FakeCucm(controlling(PHONE))
     state = make(cucm)
 
     async def work():
-        await until(lambda: state.registrations_at is not None)
-        await asyncio.sleep(0.05)
-        queries, asked = len(cucm.axl.queries), len(cucm.ris.asked)
-        await saved(state, fake, axl_version="14.0")
-        await until(lambda: len(cucm.axl.queries) > queries and len(cucm.ris.asked) > asked)  # not in 5 minutes
-        assert state.cucm.thing.version == "14.0" and cucm.closed == [True, False]
-
-    running(state, work)
-
-
-def test_the_time_zone_alone_keeps_the_clients(make, fake):
-    cucm = FakeCucm(*cluster(PHONE))
-    state = make(cucm)
-
-    async def work():
-        await until(lambda: state.registrations_at is not None)
-        queries = len(cucm.axl.queries)
+        await until(lambda: state.inventory is not None)
         fake.timezone = "Asia/Tokyo"
         await saved(state, fake)
         assert state.shared.timezone == "Asia/Tokyo"
         await asyncio.sleep(0.05)
-        assert cucm.closed == [False] and len(cucm.axl.queries) == queries
+        assert cucm.closed == [False] and state.inventory is not None
 
     running(state, work)
 
 
-def test_another_publisher_empties_the_list_until_its_phones_are_read(make, fake):
+def test_another_publisher_empties_the_list_until_its_phones_are_given(make, fake):
     """Nothing may go to an address that another CUCM gave, nor to a phone the account controls there only."""
-    cucm = FakeCucm(*cluster(PHONE, controlled=[PHONE]))
-    axl, ris = cucm.by_host[OTHER_PUBLISHER] = cluster(OTHER, controlled=[OTHER])
+    cucm = FakeCucm(controlling(PHONE))
+    cucm.by_host[OTHER_PUBLISHER] = controlling(OTHER)
     state = make(cucm, settings=CONTROL, password=CONTROL_PASSWORD, phones=lambda user, password: FakePhones())
 
     async def work():
-        await until(lambda: state.registrations_at is not None)
+        await until(lambda: state.inventory is not None)
+        await state.look_up(PHONE)
         assert state.registration(PHONE) is not None
-        axl.gate = asyncio.Event()
         cucm.axl.gate = asyncio.Event()
-        late = asyncio.create_task(state.load_phones())  # of the first CUCM: it will answer after the change
+        late = asyncio.create_task(state.still_controls(PHONE))  # the first CUCM will answer after the change
         await settle()
+        fake.list_problems = {"phones": "HTTP 503"}  # the new one does not answer voice-apps yet
         await saved(state, fake, publisher=OTHER_PUBLISHER)
-        assert state.inventory is None and state.registrations == {} and state.registrations_at is None
-        assert state.health()["ready"] is False
+        assert state.inventory is None and state.registration(PHONE) is None and state.health()["ready"] is False
         cucm.axl.gate.set()
-        await late
-        assert state.inventory is None  # what the first CUCM answered meanwhile is dropped
-        axl.gate.set()
-        await until(lambda: state.registrations_at is not None)
+        assert await late is None and state._said == {}  # what the first CUCM answered meanwhile is dropped
+        fake.list_problems, fake.lists["phones"], fake.lists["app_users"], fake.addresses = {}, [], {}, {}
+        fill(fake, OTHER, controlled=[OTHER])
+        state._missed.clear()
+        await state.look_up(OTHER)
         assert set(state.inventory.phones) == {OTHER} and state.registration(OTHER) is not None
         assert state.registration(PHONE) is None and cucm.closed == [True, False]
 
     running(state, work)
 
 
-def test_registrations_read_in_the_cucm_before_are_dropped(make, fake):
-    cucm = FakeCucm(*cluster(PHONE))
-    state = make(cucm)
-    gate = asyncio.Event()
-
-    async def go():
-        await state.load_phones()
-
-        async def slow(names):
-            await gate.wait()
-            return Selection({PHONE: registration(PHONE)})
-
-        cucm.ris.select = slow
-        reading = asyncio.create_task(state.load_registrations())
-        await settle()
-        fake.set_cucm(publisher=OTHER_PUBLISHER)
-        await state.take_settings(await state.apps.settings())
-        gate.set()
-        await reading
-        assert state.registrations == {} and state.registrations_at is None
-
-    asyncio.run(go())
-
-
 def test_voice_apps_not_set_up_any_more_changes_nothing(make, fake, monkeypatch, caplog):
     """Installed again, its wizard not done yet: the settings it gave before stay in use."""
     monkeypatch.setattr("voiceapps_client.WATCH_SECONDS", 0.02)
-    cucm = FakeCucm(*cluster(PHONE))
+    cucm = FakeCucm(controlling(PHONE))
     state = make(cucm)
 
     async def work():
-        await until(lambda: state.registrations_at is not None)
+        await until(lambda: state.inventory is not None)
         fake.set_cucm(publisher="", api_user="", password="")
         await until(lambda: "CUCM is no longer set up in voice-apps" in caplog.text)
         await asyncio.sleep(0.1)
@@ -355,32 +303,28 @@ def test_voice_apps_not_set_up_any_more_changes_nothing(make, fake, monkeypatch,
     running(state, work)
 
 
-def test_cucms_account_taken_away_stops_the_reads_until_it_is_given_again(make, fake, caplog):
-    cucm = FakeCucm(*cluster(PHONE))
-    state = make(cucm)
+def test_cucms_account_taken_away_stops_the_questions_until_it_is_given_again(make, fake):
+    cucm = FakeCucm(controlling(PHONE))
+    state = make(cucm, settings=CONTROL)
 
     async def work():
-        await until(lambda: state.registrations_at is not None)
+        await until(lambda: state.inventory is not None)
         account = {key: fake.cucm[key] for key in ("api_user", "password")}
         await saved(state, fake, api_user="", password="")  # cucm_password no longer in the product file
         assert state.cucm is None and state.cucm_missing == clients_module.NO_ACCOUNT and cucm.closed == [True]
-        await until(lambda: state.jobs.get("phones", {}).get("waiting"))
         with pytest.raises(CucmNotSet, match="gives PRC no CUCM account"):
             async with state.cucm_in_use():
                 pass
         assert await state.still_controls(PHONE) is None and state.cucm_retry_at() is None
-        await state.reload_phones()  # a page asks for the phones: nothing to ask, no error
+        assert set(state.inventory.phones) == {PHONE}  # voice-apps still gives the phones
         await saved(state, fake, **account)
-        await until(lambda: "phones refresh works again" in caplog.text)
-        assert set(state.inventory.phones) == {PHONE}
+        assert await state.still_controls(PHONE) is True
 
-    caplog.set_level(logging.INFO)
     running(state, work)
-    assert "phones refresh waiting: voice-apps gives PRC no CUCM account" in caplog.text
 
 
 def test_a_certificate_that_cannot_be_loaded_is_said_and_corrected_live(make, fake):
-    cucm = FakeCucm(*cluster(PHONE))
+    cucm = FakeCucm(controlling(PHONE))
     state = make(cucm)
 
     async def go():
@@ -422,7 +366,7 @@ def test_an_error_while_taking_the_settings_leaves_them_to_be_taken_again(make, 
 
 
 class Network:
-    """CUCM's HTTP: the password `good` is accepted. `sent`: (host, service, password) of each request."""
+    """CUCM's HTTP: the password `good` is accepted. `sent`: the password of each request."""
 
     def __init__(self, good=API_PASSWORD):
         self.good = good
@@ -431,7 +375,7 @@ class Network:
     def __call__(self, request):
         user, password = base64.b64decode(request.headers["Authorization"][6:]).decode().split(":", 1)
         assert user == API_USER
-        self.sent.append((request.url.host, "axl" if "/axl/" in request.url.path else "ris", password))
+        self.sent.append(password)
         if password != self.good:
             return httpx.Response(401)
         return httpx.Response(200, text='<e:Envelope xmlns:e="http://schemas.xmlsoap.org/soap/envelope/"><e:Body><r><return>'
@@ -439,63 +383,45 @@ class Network:
 
     def clients(self, settings, guard):
         made = CucmClients(settings, guard)
-        login = (settings.api_user, settings.password)
-        transport = httpx.MockTransport(self)
-        made.axl = AxlClient(settings.publisher, *login, guard=guard, transport=transport)
-        made.ris = RisClient((settings.publisher,), *login, guard=guard, transport=transport)
+        made.axl = AxlClient(settings.publisher, settings.api_user, settings.password, guard=guard,
+                             transport=httpx.MockTransport(self))
         return made
 
 
 def test_a_refused_password_is_sent_once_and_a_corrected_one_at_once(make, fake, caplog):
     net = Network(good="New-Pa55word!")  # changed in CUCM, not in voice-apps yet
-    state = make(net.clients)
+    state = make(net.clients, settings=CONTROL)
+
+    async def refused():
+        with pytest.raises(CucmAuthError):
+            await state.ask_account()
 
     async def work():
-        await until(lambda: state.jobs.get("phones", {}).get("paused"))
-        await state.reload_phones()  # the pages ask too: not sent
-        assert [password for *_, password in net.sent] == [API_PASSWORD]
-        assert state.cucm_retry_at() is not None and state.health()["ready"] is False
-
-        # The certificate is changed, then the same password is saved again: still not sent.
-        await saved(state, fake, axl_version="14.0")
-        await asyncio.sleep(0.05)
-        await saved(state, fake, password=API_PASSWORD)
-        await asyncio.sleep(0.05)
-        assert len(net.sent) == 1 and state.jobs["phones"]["paused"]
-
-        # The right one: used at once, though the job's pause is not over.
-        await saved(state, fake, password="New-Pa55word!")
         await until(lambda: state.inventory is not None)
-        assert {password for *_, password in net.sent[1:]} == {"New-Pa55word!"} and state.cucm_retry_at() is None
-        assert "paused" not in state.jobs["phones"]
+        await refused()
+        await refused()  # not sent
+        assert net.sent == [API_PASSWORD] and state.cucm_retry_at() is not None
+
+        # The version is changed, then the same password is saved again: still not sent.
+        await saved(state, fake, axl_version="14.0")
+        await refused()
+        await saved(state, fake, password=API_PASSWORD)
+        await refused()
+        assert len(net.sent) == 1
+
+        # The right one: used at once.
+        await saved(state, fake, password="New-Pa55word!")
+        assert (await state.ask_account()).kind == phones.MISSING
+        assert set(net.sent[1:]) == {"New-Pa55word!"} and state.cucm_retry_at() is None
 
         # The old one again by mistake: PRC remembers that CUCM refused it.
         count = len(net.sent)
         await saved(state, fake, password=API_PASSWORD)
-        await until(lambda: state.jobs.get("phones", {}).get("paused"))
+        await refused()
         assert len(net.sent) == count and state.inventory is not None  # the phones stay on the pages
 
     running(state, work)
     assert API_PASSWORD not in caplog.text and "New-Pa55word!" not in caplog.text
-
-
-def test_one_request_tries_again_after_the_pause(make):
-    net = Network(good="another")
-    state = make(net.clients)
-
-    async def go():
-        for name in ("phones", "registrations"):
-            state._inventory_read.set()
-            state.inventory = phones.Inventory(phones={PHONE: phones.Phone(PHONE)})
-            await state._once(name, 60, state.load_phones if name == "phones" else state.load_registrations)
-        assert len(net.sent) == 1  # RisPort70 did not send what AXL was refused
-        assert state.jobs["registrations"]["paused"] and state.jobs["phones"]["paused"]
-        state.cucm.thing.guard._refused_at -= AUTH_RETRY_SECONDS  # 35 minutes later
-        net.good = API_PASSWORD  # unlocked meanwhile
-        await state._once("phones", 60, state.load_phones)
-        assert len(net.sent) > 1 and "ok_at" in state.jobs["phones"] and state.cucm_retry_at() is None
-
-    asyncio.run(go())
 
 
 # ----- the remote control account -----------------------------------------------------------------
@@ -532,24 +458,19 @@ def test_the_remote_control_account_is_never_the_account_of_voice_apps(make, fak
     asyncio.run(go())
 
 
-def test_another_account_saved_is_used_at_once_and_its_phones_are_read_again(make):
-    cucm = FakeCucm(*cluster(PHONE, OTHER, controlled=[PHONE]))
-    state, made = remote_state(make, cucm=cucm)
+def test_another_account_saved_is_used_at_once_with_the_phones_it_controls(make, fake):
+    fill(fake, OTHER)
+    fake.lists["app_users"]["another-remote"] = [OTHER]
+    state, made = remote_state(make)
 
     async def work():
-        await until(lambda: state.registrations_at is not None)
-        assert state.inventory.controls(PHONE)
-        cucm.axl.gate = asyncio.Event()
+        await until(lambda: state.inventory is not None)
+        assert state.inventory.controls(PHONE) and not state.inventory.controls(OTHER)
         state.store.set_settings({"phones.control_user": "another-remote", "phones.live_view_seconds": 9},
                                  secrets={"remote_password": "Another-1!"})
         await state.apply_settings()
         assert [m[:2] for m in made[1:]] == [("another-remote", "Another-1!")]
         assert state.cfg.phones.live_view_seconds == 9 and state.cfg.origins["phones.live_view_seconds"] == "database"
-        # Until CUCM says what it controls, no phone at all.
-        assert state.inventory.kind == phones.NOT_READ and not state.inventory.controls(PHONE)
-        cucm.axl.answers["FROM applicationuserdevicemap"] = [{"devicename": OTHER}]
-        cucm.axl.gate.set()
-        await until(lambda: state.inventory.kind == phones.APPLICATION)
         assert state.inventory.account == "another-remote" and state.inventory.controlled == {OTHER}
 
         state.store.set_settings({"phones.control_user": None})

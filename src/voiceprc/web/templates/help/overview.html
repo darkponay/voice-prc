@@ -11,20 +11,21 @@ presses its keys, only when:</p>
   <li>the <b>remote control account</b> (System > <a href="{{ help_url }}/remote-settings">Remote Control
     Settings</a>) controls it in CUCM: the phone is one of that account's Controlled Devices. A phone checks every
     request with CUCM (its Authentication URL), which accepts it only for those devices;</li>
-  <li>the phone is <b>registered</b>, as RisPort70 last said, with an IP address: PRC sends its requests
-    to that address only;</li>
+  <li>the phone is <b>registered</b>, as CUCM said less than 15 minutes ago, with an IP address: PRC sends its
+    requests to that address only;</li>
   <li><b>Web Access</b> is enabled on the phone (Phone Configuration, Product Specific Configuration Layout): it
     is off by default on many models, so enable it explicitly.</li>
 </ul>
 
 <h3>What PRC reads</h3>
 <ul>
-  <li><b>CUCM</b> (AXL), with the CUCM account set on Voice Apps Administration (see
-    <a href="{{ help_url }}/settings-pages">Settings of PRC</a>): the desk phones (description, device
-    type, device pool, owner, lines) and the remote control account's Controlled Devices every 5 minutes, and
-    again at once when a phone refuses the account.</li>
-  <li><b>RisPort70</b>, with the same account: where each phone is registered, and its IP address, every minute
-    (one query of the 15 per minute CUCM allows by default).</li>
+  <li><b>The phones of CUCM</b>, by Voice Apps, which reads them once for all the applications of this server: the desk
+    phones (description, device type, device pool, owner, lines), who controls them, where each one is registered and its
+    IP address. PRC asks for them again when a page needs them and they are too old: 5 minutes for the phones, one minute
+    for where they are registered.</li>
+  <li><b>The remote control account</b>, in CUCM (AXL), with the CUCM account set on Voice Apps Administration (see
+    <a href="{{ help_url }}/settings-pages">Settings of PRC</a>): when you save it or test it, and at once when a phone
+    refuses it.</li>
   <li><b>The phones</b>, with the remote control account: a phone's screen while its Remote Control page is
     open, and the keys you press. The phones' web servers speak plain HTTP: the remote control account's
     password crosses the network in clear, which is why it must be an account with no roles.</li>

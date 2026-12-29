@@ -11,16 +11,16 @@ Go, and this site's own address (see <a href="{{ help_url }}/login">Login and Se
   <dt>Installation</dt>
   <dd>The operating system PRC runs on, its Python version and the server's name.</dd>
   <dt>Last Successful CUCM Read</dt>
-  <dd>How long ago PRC last read the phones in CUCM (every 5 minutes), where CUCM shows its last backup. "None
-    yet" while the service is starting, while CUCM is not set up on Voice Apps Administration, or while every read fails
-    (then Device > <a href="{{ help_url }}/phones">Phone</a> says why).</dd>
+  <dd>How long ago the phones that PRC shows were read in CUCM (15 minutes at most, unless CUCM does not answer), where
+    CUCM shows its last backup. "None yet" while the service is starting, while CUCM is not set up on Voice Apps
+    Administration, or while every read fails (then Device > <a href="{{ help_url }}/phones">Phone</a> says why).</dd>
 </dl>
 <p>Under the band, as in Cisco Unified CM Administration: your previous login to this server (when, and from
 which address; if you did not log in then, tell another administrator: your password may be known to someone
 else; on your first login, the page says there is no earlier one). Then what PRC does,
 and a link to this help.</p>
 <p>The Status box appears only when there is something to tell, for example when CUCM refuses the
-password of the account PRC reads it with.</p>
+password of the account with which PRC checks the remote control account.</p>
 
 <h3>Related Topics</h3>
 <ul>

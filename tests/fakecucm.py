@@ -1,16 +1,16 @@
-"""CUCM for the tests: what it answers through AXL and RisPort70 (cucm.clients.CucmClients, without a network), and
-PRC's state when voice-apps has already given its settings."""
+"""CUCM for the tests: what it answers PRC itself about the remote control account (cucm.clients.CucmClients, without a
+network); its phones, as voice-apps gives them (fill()); and PRC's state when voice-apps has already given its settings."""
 
 from __future__ import annotations
 
 import asyncio
 import dataclasses
+import time
 from pathlib import Path
 
 from voiceapps_client.testing import FakeVoiceApps
 
 from voiceprc import config
-from voiceprc.cucm.risport import Selection
 from voiceprc.server import State
 from voiceprc.store import Store
 
@@ -24,10 +24,10 @@ CONTROL_USER, CONTROL_PASSWORD = "voice-prc-remote", "Remote-Secret-42!"
 class Axl:
     """sql_all answers by what the query reads; `fail`: the exception it raises instead."""
 
-    def __init__(self, rows=(), apps=(), ends=(), app_devices=(), end_devices=(), groups=()):
-        self.answers = {"FROM device d": list(rows), "FROM applicationuser au": list(apps),
-                        "FROM enduser eu": list(ends), "FROM applicationuserdevicemap": list(app_devices),
-                        "FROM enduserdevicemap": list(end_devices), "dirgroupmap": list(groups)}
+    def __init__(self, apps=(), ends=(), app_devices=(), end_devices=(), groups=()):
+        self.answers = {"FROM applicationuser au": list(apps), "FROM enduser eu": list(ends),
+                        "FROM applicationuserdevicemap": list(app_devices), "FROM enduserdevicemap": list(end_devices),
+                        "dirgroupmap": list(groups)}
         self.queries: list[str] = []
         self.version = "15.0.1.12900(234)"
         self.fail: Exception | None = None
@@ -50,34 +50,39 @@ class Axl:
         for marker in ("applicationuserdevicemap", "enduserdevicemap", "dirgroupmap"):
             if marker in query:
                 return self.answers[f"FROM {marker}" if "devicemap" in marker else marker]
-        for marker in ("FROM applicationuser au", "FROM enduser eu", "FROM device d"):
+        for marker in ("FROM applicationuser au", "FROM enduser eu"):
             if marker in query:
                 return self.answers[marker]
         raise AssertionError(query)
 
 
-class Ris:
-    """RisPort70: each query takes the next of `answers`, then nothing is registered."""
+def controlling(*names, user=CONTROL_USER):
+    """What CUCM itself says of an application user who controls these phones."""
+    return Axl(apps=[{"pk": "1", "userid": user}], app_devices=[{"devicename": name} for name in names])
 
-    def __init__(self):
-        self.answers: list[Selection | Exception] = []
-        self.asked: list[list[str]] = []
 
-    async def select(self, names):
-        self.asked.append(list(names))
-        answer = self.answers.pop(0) if self.answers else Selection({})
-        if isinstance(answer, Exception):
-            raise answer
-        return answer
+def fill(fake, *names, controlled=(), user=CONTROL_USER, ip="192.0.2.50"):
+    """CUCM's phones, as voice-apps gives them: `names`, registered; the remote control account controls `controlled`."""
+    for name in names:
+        fake.add_phone(name, ip, lines=("1001",), app_users=(user,) if name in controlled else ())
+    return fake
+
+
+class Clock:
+    """The time of the whole program, that a test moves forward: clock.ahead += 60."""
+
+    def __init__(self, monkeypatch):
+        self.ahead, real = 0.0, time.monotonic
+        monkeypatch.setattr(time, "monotonic", lambda: real() + self.ahead)
 
 
 class FakeCucm:
     """What makes the clients (State's `clients`): `made` holds each one, `closed` says which were closed since. Every
-    publisher has the same `axl` and `ris`, unless `by_host` gives it its own."""
+    publisher has the same `axl`, unless `by_host` gives it its own."""
 
-    def __init__(self, axl=None, ris=None):
-        self.axl, self.ris = axl or Axl(), ris or Ris()
-        self.by_host: dict[str, tuple[Axl, Ris]] = {}
+    def __init__(self, axl=None):
+        self.axl = axl or Axl()
+        self.by_host: dict[str, Axl] = {}
         self.made: list[FakeClients] = []
         self.fail: Exception | None = None  # e.g. a certificate that cannot be loaded
 
@@ -96,7 +101,7 @@ class FakeClients:
     def __init__(self, cucm, settings, guard):
         self.publisher, self.user, self.password = settings.publisher, settings.api_user, settings.password
         self.version, self.ca_pem, self.guard, self.tls = settings.axl_version, settings.ca_pem, guard, True
-        self.axl, self.ris = cucm.by_host.get(settings.publisher, (cucm.axl, cucm.ris))
+        self.axl = cucm.by_host.get(settings.publisher, cucm.axl)
         self.closed = False
 
     async def aclose(self):
@@ -113,7 +118,7 @@ def make_state(tmp_path, *, socket=True, fake=None, cucm=None, told=True, settin
     """PRC's state, from the example file: its database in `tmp_path`, listening on the socket (Apache's way in) or
     on TCP; its config page at BASE. `told`: voice-apps' settings are known, as after a first run. `settings` and
     `password`: what the config page saved, and the remote control account's password. (`cucm`: a FakeCucm.)"""
-    fake = fake or FakeVoiceApps("voice-prc", password=True)
+    fake = fake or FakeVoiceApps("voice-prc", password=True, phones=True)
     store = Store(tmp_path / "db")
     if told:
         store.keep_shared_settings(settings_of(fake).dump())

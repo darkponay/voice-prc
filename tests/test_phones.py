@@ -1,5 +1,5 @@
-"""cucm/phones.py: the desk phones and the remote control account, as read from CUCM; and
-cucm/authurl.py: the account checked as the phones check it."""
+"""cucm/phones.py: what CUCM says of the remote control account; cucm/common.py: the phones and the account as Voice Apps
+gives them; and cucm/authurl.py: the account checked as the phones check it."""
 
 from __future__ import annotations
 
@@ -8,72 +8,44 @@ from urllib.parse import parse_qs
 
 import httpx
 import pytest
+from voiceapps_client.testing import PUBLISHER, FakeVoiceApps
 
 from voiceprc.cucm import authurl, phones
-from voiceprc.cucm.phones import Inventory, Line, account_problem, load_inventory, phones_from_rows
-from tests.fakecucm import Axl, FakeCucm, Ris, make_state
+from voiceprc.cucm.common import ADDRESS_MAX_AGE, LISTS, CommonPhones
+from voiceprc.cucm.phones import Account, Inventory, Line, account_problem, read_account
+from tests.fakecucm import CONTROL_USER, Axl, Clock
+
+PHONE, OTHER = "SEP00AA00000001", "SEP00AA00000002"
 
 
-def row(name, index=None, dn=None, **extra):
-    return {"devicename": name, "devdesc": extra.get("desc", f"{name} desk"), "modelname": "Cisco 8845",
-            "poolname": "DP-Paris", "ownerid": extra.get("owner"), "lineindex": None if index is None else str(index),
-            "dnpattern": dn, "partname": extra.get("partition", "PT-Internal"), "linelabel": extra.get("label"),
-            "linedisplay": extra.get("display")}
-
-
-def test_rows_become_phones_with_their_lines_in_button_order():
-    found = phones_from_rows([
-        row("SEP00AA00000001", 2, "1002", label="Sales"),
-        row("SEP00AA00000001", 1, "1001", display="Jeanne Dupont"),
-        row("SEP00AA00000001", 1, "1001"),  # the same line again (a second join row): once
-        row("SEP00AA00000001", 3, None),  # an intercom line: no DN from the query
-        row("sep00aa00000002", owner="jdupont"),  # no line
-        row("", 1, "9999"),
-    ])
-    assert list(found) == ["SEP00AA00000001", "SEP00AA00000002"]
-    first = found["SEP00AA00000001"]
-    assert first.lines == (Line(1, "1001", "PT-Internal", "Jeanne Dupont"), Line(2, "1002", "PT-Internal", "Sales"))
-    assert (first.model, first.pool, first.description) == ("Cisco 8845", "DP-Paris", "SEP00AA00000001 desk")
-    second = found["SEP00AA00000002"]
-    assert second.name == "sep00aa00000002" and second.owner == "jdupont" and second.lines == ()
-
-
-def test_the_phones_query_reads_desk_phones_only():
-    sql = phones.PHONES_SQL
-    assert "d.tkclass = 1" in sql and "NOT IN (72, 645)" in sql and "LIKE 'SEP%'" in sql
-    assert "tkpatternusage = 2" in sql and "ORDER BY d.name, dnpm.numplanindex" in sql
+# ----- the account, as CUCM itself says ------------------------------------------------------------
 
 
 @pytest.mark.parametrize("axl, kind, controlled", [
-    (Axl(apps=[{"pk": "1", "userid": "voice-prc-remote"}],
-         app_devices=[{"devicename": "SEP00AA00000001"}, {"devicename": "sep00aa00000009"}]),
+    (Axl(apps=[{"pk": "1", "userid": CONTROL_USER}], app_devices=[{"devicename": "sep00aa00000001"},
+                                                                 {"devicename": "SEP00AA00000009"}]),
      phones.APPLICATION, {"SEP00AA00000001", "SEP00AA00000009"}),
-    (Axl(ends=[{"pk": "1", "userid": "voice-prc-remote", "status": "1"}], end_devices=[{"devicename": "SEP00AA00000001"}]),
+    (Axl(ends=[{"pk": "1", "userid": CONTROL_USER, "status": "1"}], end_devices=[{"devicename": "SEP00AA00000001"}]),
      phones.END, {"SEP00AA00000001"}),
-    (Axl(ends=[{"pk": "1", "userid": "voice-prc-remote", "status": "2"}], end_devices=[{"devicename": "SEP1"}]),
+    (Axl(ends=[{"pk": "1", "userid": CONTROL_USER, "status": "2"}], end_devices=[{"devicename": "SEP1"}]),
      phones.INACTIVE, set()),
     (Axl(apps=[{"pk": "1"}], ends=[{"pk": "2", "status": "1"}]), phones.BOTH, set()),
     (Axl(), phones.MISSING, set()),
+    (Axl(apps=[{"pk": "1"}], app_devices=[{"devicename": "CSFJDUPONT"}, {"devicename": PHONE}]),
+     phones.APPLICATION, {PHONE}),  # a Jabber client: somebody's computer
 ])
 def test_the_account_and_its_controlled_devices(axl, kind, controlled):
-    inventory = asyncio.run(load_inventory(axl, "Voice-PRC-Remote"))
-    assert inventory.kind == kind and inventory.controlled == controlled
-    assert all("'voice-prc-remote'" in q for q in axl.queries if "{names}" not in q and "LOWER(" in q)
+    account = asyncio.run(read_account(axl, "Voice-PRC-Remote", PUBLISHER))
+    assert account.kind == kind and account.controlled == controlled and account.publisher == PUBLISHER
+    assert account.usable is (kind in (phones.APPLICATION, phones.END))
+    assert axl.queries and all("'voice-prc-remote'" in q for q in axl.queries)
 
 
-def test_no_account_reads_only_the_phones():
-    axl = Axl(rows=[row("SEP00AA00000001", 1, "1001")])
-    inventory = asyncio.run(load_inventory(axl, ""))
-    assert inventory.kind == phones.NO_ACCOUNT and len(axl.queries) == 1 and not inventory.controls("SEP00AA00000001")
-    assert "No remote control account is set" in account_problem(inventory)
-
-
-def test_what_the_account_controls():
-    axl = Axl(rows=[row("SEP00AA00000001", 1, "1001"), row("SEP00AA00000002", 1, "1002")],
-              apps=[{"pk": "1"}], app_devices=[{"devicename": "SEP00AA00000001"}, {"devicename": "SEPGONE"}])
-    inventory = asyncio.run(load_inventory(axl, "voice-prc-remote"))
-    assert inventory.controls("sep00aa00000001") and not inventory.controls("SEP00AA00000002")
-    assert inventory.controlled_phones == 1 and account_problem(inventory) is None
+def test_no_account_asks_nothing():
+    axl = Axl()
+    account = asyncio.run(read_account(axl, "", PUBLISHER))
+    assert account.kind == phones.NO_ACCOUNT and axl.queries == [] and not account.controls(PHONE)
+    assert "No remote control account is set" in account_problem(account)
 
 
 @pytest.mark.parametrize("kind, controlled, text", [
@@ -81,10 +53,11 @@ def test_what_the_account_controls():
     (phones.BOTH, frozenset(), "both an application user and an end user"),
     (phones.INACTIVE, frozenset(), "inactive end user"),
     (phones.APPLICATION, frozenset(), "controls no phone in CUCM"),
-    (phones.NOT_READ, frozenset(), "is reading in CUCM which phones the remote control account"),
+    (phones.NOT_LISTED, frozenset(), "controls no phone in CUCM, or is not a CUCM user"),
 ])
 def test_why_no_phone_can_be_controlled(kind, controlled, text):
-    assert text in account_problem(Inventory(account="voice-prc-remote", kind=kind, controlled=controlled))
+    assert text in account_problem(Inventory(account=CONTROL_USER, kind=kind, controlled=controlled))
+    assert text in account_problem(Account(CONTROL_USER, PUBLISHER, kind, controlled))
 
 
 def test_the_accounts_groups_are_listed_for_the_warning():
@@ -94,6 +67,129 @@ def test_the_accounts_groups_are_listed_for_the_warning():
                                                                                         "Standard CCM End Users"]
     assert "enduserdirgroupmap" in axl.queries[0]
     assert asyncio.run(phones.account_groups(axl, "x", phones.MISSING)) == [] and len(axl.queries) == 1
+
+
+def test_controlled_devices_are_desk_phones_only():
+    """Jabber clients (CSF, BOT, TCT, TAB) and CTI ports are not phones PRC can control."""
+    for sql in (phones.CONTROLLED_APP_SQL, phones.CONTROLLED_END_SQL):
+        assert "d.tkclass = 1" in sql and "NOT IN (72, 645)" in sql and "LIKE 'SEP%'" in sql
+        assert "m.tkuserassociation = 1" in sql  # "Controlled Device", not the other associations
+
+
+# ----- the phones, as Voice Apps gives them ----------------------------------------------------------
+
+
+@pytest.fixture
+def fake():
+    return FakeVoiceApps("voice-prc", password=True, phones=True)
+
+
+def given(fake, user=CONTROL_USER, said=None, publisher=PUBLISHER):
+    common = CommonPhones(fake.client())
+    assert asyncio.run(common.read(0)) == ""
+    return common.inventory(publisher, user, said)
+
+
+def test_the_phones_with_their_lines_in_button_order(fake):
+    fake.add_phone(PHONE, description="Reception", model="Cisco 8845", pool="DP-Paris", owner="jdupont")
+    fake.add_phone("sep00aa00000002")  # no line
+    line = {"phone": PHONE, "partition": "PT-Internal", "mask": "", "label": "", "display": ""}
+    fake.lists["lines"] += [{**line, "index": 2, "number": "1002", "label": "Sales", "display": "Jeanne Dupont"},
+                            {**line, "index": 1, "number": "1001", "display": "Jeanne Dupont"},
+                            {**line, "index": 1, "number": "1001"},  # the same line again: once
+                            {**line, "index": 3, "number": ""}]  # an intercom line
+    found = given(fake)
+    assert list(found.phones) == [PHONE, OTHER]
+    first = found.get(PHONE.lower())
+    assert first.lines == (Line(1, "1001", "PT-Internal", "Jeanne Dupont"), Line(2, "1002", "PT-Internal", "Sales"))
+    assert (first.model, first.pool, first.description, first.owner) == ("Cisco 8845", "DP-Paris", "Reception", "jdupont")
+    assert found.get(OTHER).name == "sep00aa00000002" and found.get(OTHER).lines == ()
+
+
+def test_a_jabber_client_is_never_a_phone_to_control(fake):
+    """Its address is somebody's computer: the account's password must not go there."""
+    fake.add_phone(PHONE, "192.0.2.50", app_users=(CONTROL_USER,))
+    fake.add_phone("CSFJDUPONT", "192.0.2.77", app_users=(CONTROL_USER,), model="Cisco Unified Client Services Framework")
+    found = given(fake)
+    assert set(found.phones) == {PHONE} and found.controlled == {PHONE} and not found.controls("CSFJDUPONT")
+
+
+def test_what_the_account_is_from_the_lists(fake):
+    fake.add_phone(PHONE, app_users=("app", "twice", "both"), users=("End", "gone", "both"))
+    for person in ("end", "nophone", "twice", "both"):
+        fake.add_person(person)
+    for user, kind, controlled in (
+        ("APP", phones.APPLICATION, {PHONE}),
+        ("end", phones.END, {PHONE}),
+        ("nophone", phones.END, set()),
+        ("gone", phones.INACTIVE, set()),  # its Controlled Devices are still there, but it is not an active user
+        ("twice", phones.BOTH, set()),  # an end user of the same ID, without a phone
+        ("both", phones.BOTH, set()),
+        ("nobody", phones.NOT_LISTED, set()),
+        ("", phones.NO_ACCOUNT, set()),
+    ):
+        found = given(fake, user)
+        assert (found.kind, found.controlled, found.account) == (kind, controlled, user), user
+        assert found.controls(PHONE) is bool(controlled) and found.controlled_phones == len(controlled)
+
+
+def test_what_cucm_said_of_the_account_counts_more_than_the_lists(fake):
+    fake.add_phone(PHONE, app_users=(CONTROL_USER,))
+    fake.add_phone(OTHER)
+    said = Account(CONTROL_USER, PUBLISHER, phones.APPLICATION, frozenset({OTHER, "SEPGONE"}))
+    found = given(fake, said=said)
+    assert found.controls(OTHER) and not found.controls(PHONE) and found.controlled_phones == 1
+
+
+def test_nothing_is_known_of_another_cucm(fake):
+    fake.add_phone(PHONE, "192.0.2.50", app_users=(CONTROL_USER,))
+    common = CommonPhones(fake.client())
+    assert not common.about("") and not common.about(PUBLISHER)  # nothing was read yet
+    asyncio.run(common.read(0))
+    asyncio.run(common.locate([PHONE], 60))
+    assert common.about(PUBLISHER.upper()) and common.registration(PHONE, PUBLISHER.upper()).registered
+    for publisher in ("other-pub.example.test", ""):
+        assert common.inventory(publisher, CONTROL_USER, None) is None and common.registration(PHONE, publisher) is None
+    fake.set_cucm(publisher="other-pub.example.test")  # Voice Apps knows it first
+    asyncio.run(common.locate([PHONE], 60))
+    assert common.registration(PHONE, PUBLISHER) is None and common.inventory(PUBLISHER, CONTROL_USER, None) is None
+    fake.set_cucm(publisher="")  # and gives nothing when it is not set up
+    empty = CommonPhones(fake.client())
+    assert "not set up" in asyncio.run(empty.read(0)) and not empty.about("")
+
+
+def test_an_address_counts_for_fifteen_minutes(fake, monkeypatch):
+    clock = Clock(monkeypatch)
+    fake.add_phone(PHONE, "192.0.2.50")
+    fake.add_phone(OTHER)
+    common = CommonPhones(fake.client())
+    assert common.registration(PHONE, PUBLISHER) is None and common.address_age(PHONE) is None and common.age() is None
+    asyncio.run(common.read(0))
+    asyncio.run(common.locate([PHONE], 60))
+    assert common.registration(PHONE, PUBLISHER) == phones.Registration("Registered", ("192.0.2.50",), PUBLISHER)
+    assert common.registration(OTHER, PUBLISHER).registered is False
+    clock.ahead += ADDRESS_MAX_AGE - 5
+    assert common.registration(PHONE, PUBLISHER) is not None
+    clock.ahead += 10
+    assert common.registration(PHONE, PUBLISHER) is None and common.age() > ADDRESS_MAX_AGE
+
+
+def test_what_is_asked_of_voice_apps(fake):
+    fake.add_phone(PHONE)
+    common = CommonPhones(fake.client())
+    asyncio.run(common.read(300, wait=4))
+    asyncio.run(common.locate([PHONE], 60, wait=4))
+    asyncio.run(common.locate([f"SEP{n:012X}" for n in range(4000)], 240))  # more than it takes in one request: all
+    (path, lists), (_, one), (_, every) = fake.questions
+    assert path == "/phones" and set(lists["lists"]) == set(LISTS) and (lists["max_age"], lists["wait"]) == (300, 4)
+    assert one["names"] == [PHONE] and one["max_age"] == 60 and every["names"] is None and every["max_age"] == 240
+
+
+def test_the_reasons_of_voice_apps_are_given_once(fake):
+    fake.list_problems = {"phones": "HTTP 403", "lines": "HTTP 403", "locales": "not asked for", "addresses": "HTTP 404"}
+    common = CommonPhones(fake.client())
+    assert asyncio.run(common.read(0)) == "HTTP 403" and asyncio.run(common.locate([PHONE], 60)) == "HTTP 404"
+    assert common.inventory(PUBLISHER, CONTROL_USER, None) is None
 
 
 # ----- the Authentication URL (cucm/authurl.py) ---------------------------------------------------
@@ -165,74 +261,3 @@ def test_an_ipv6_publisher_is_written_in_brackets():
     asyncio.run(authurl.check("2001:db8::10", "voice-prc-remote", "Remote-Secret!", "SEP00AA00000001",
                               transport=httpx.MockTransport(handler)))
     assert str(sent[0].url) == "https://[2001:db8::10]:8443/ccmcip/authenticate.jsp"
-
-
-def test_controlled_devices_are_desk_phones_only():
-    """Jabber clients (CSF, BOT, TCT, TAB) and CTI ports are not phones PRC can control."""
-    for sql in (phones.CONTROLLED_APP_SQL, phones.CONTROLLED_END_SQL):
-        assert "d.tkclass = 1" in sql and "NOT IN (72, 645)" in sql and "LIKE 'SEP%'" in sql
-
-
-# ----- the service's copy (server.State) ------------------------------------------------------------
-
-
-def _state(tmp_path, axl=None, ris=None):
-    return make_state(tmp_path, cucm=FakeCucm(axl, ris), settings={"phones.control_user": "voice-prc-remote"})
-
-
-def test_a_phone_missing_from_partial_answers_ages_out(tmp_path, monkeypatch):
-    """A node that does not answer: the phones it holds keep their last registration for
-    REGISTRATION_MAX_AGE, not longer; an older record never replaces a newer one."""
-    from voiceprc import server
-    from voiceprc.cucm.risport import Registration, Selection
-
-    now = [5000.0]
-    monkeypatch.setattr(server.time, "monotonic", lambda: now[0])
-    ris = Ris()
-    state = _state(tmp_path, ris=ris)
-    state.inventory = Inventory(phones={key: phones.Phone(key, "", "Cisco 8845", "", "", ()) for key in ("SEPA", "SEPB")})
-    state._inventory_read.set()
-
-    def reg(name, status="Registered", stamp=100):
-        return Registration(name, status, ("192.0.2.1",) if status == "Registered" else (), "n1", stamp)
-
-    ris.answers.append(Selection({"SEPA": reg("SEPA"), "SEPB": reg("SEPB")}))
-    asyncio.run(state.load_registrations())
-    # Then only partial answers, without SEPB, and an older record of SEPA from another node.
-    for _ in range(16):
-        now[0] += 60
-        ris.answers.append(Selection({"SEPA": reg("SEPA", "UnRegistered", 50)}, complete=False, problems=["n2 down"]))
-        asyncio.run(state.load_registrations())
-        if now[0] - 5000 <= server.REGISTRATION_MAX_AGE:
-            assert state.registration("SEPB") is not None
-            assert state.registration("SEPA").status == "Registered"  # the older record does not replace it
-    assert state.registration("SEPB") is None  # 16 minutes old: no longer trusted
-    # SEPA's newer record aged out too: the only one RisPort70 still gives is taken.
-    assert state.registration("SEPA").status == "UnRegistered"
-
-
-def test_health_waits_for_the_phones(tmp_path):
-    from voiceprc.cucm.risport import Selection
-
-    ris = Ris()
-    state = _state(tmp_path, axl=Axl(), ris=ris)
-    assert state.health()["ready"] is False  # the phones were never read
-    state.inventory = Inventory(phones={"SEPA": phones.Phone("SEPA", "", "Cisco 8845", "", "", ())})
-    state._inventory_read.set()
-    assert state.health()["ready"] is False  # nor where they are registered
-    ris.answers.append(Selection({}))
-    asyncio.run(state.load_registrations())
-    assert state.health()["ready"] is False  # nor did voice-apps answer: nobody could open the pages
-    asyncio.run(state.apps.settings())
-    assert state.health()["ready"] is True
-
-
-def test_a_refusal_reads_again_whether_the_account_controls_the_phone(tmp_path):
-    axl = Axl(apps=[{"pk": "1", "userid": "voice-prc-remote"}], app_devices=[{"devicename": "SEP00AA00000002"}])
-    state = _state(tmp_path, axl=axl)
-    state.inventory = Inventory(phones={}, account="voice-prc-remote", kind=phones.APPLICATION,
-                                controlled=frozenset({"SEP00AA00000001", "SEP00AA00000002"}))
-    assert state.remote.still_controls == state.still_controls
-    assert asyncio.run(state.still_controls("SEP00AA00000001")) is False
-    assert state.inventory.controlled == {"SEP00AA00000002"}  # the page no longer offers it
-    assert asyncio.run(state.still_controls("sep00aa00000002")) is True

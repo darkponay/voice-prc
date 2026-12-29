@@ -36,11 +36,13 @@ dashes and brackets are dropped. With JavaScript, the number stays in the field 
 <dl>
   <dt>The remote control account does not control the phone</dt>
   <dd>Add the phone to the account's Controlled Devices in Cisco Unified CM Administration (User Management >
-    Application User or End User, Device Information). PRC reads them again every 5 minutes, and when the
-    page opens (every 30 seconds at most).</dd>
+    Application User or End User, Device Information), then refresh the page: it has CUCM read again, once a
+    minute at most.</dd>
   <dt>Not registered</dt>
-  <dd>The phone is not registered with CUCM, or RisPort70 gives no address for it: PRC cannot reach
-    it.</dd>
+  <dd>The phone is not registered with CUCM, or CUCM gives no address for it: PRC cannot reach it.</dd>
+  <dt>PRC does not know where the phone is registered</dt>
+  <dd>CUCM did not say it for 15 minutes: PRC sends nothing to an address that may be another device's now. The
+    reason follows when it is known.</dd>
   <dt>Is Web Access enabled on it in CUCM?</dt>
   <dd>The phone's web server is off (Phone Configuration, Product Specific Configuration Layout, Web Access), or
     it does not answer CGI/Screenshot or CGI/Execute.</dd>

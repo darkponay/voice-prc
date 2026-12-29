@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
 import dataclasses
 import re
-import time
 from pathlib import Path
 
 import pytest
@@ -12,9 +12,9 @@ from voiceapps_client.reading import read
 from voiceapps_client.testing import IDLE_SECONDS, MAX_SECONDS
 from voiceapps_client.web import WARNING_SECONDS
 
-from voiceprc.cucm.phones import NO_ACCOUNT, Inventory, Phone
 from voiceprc.web import settings, views
 from voiceprc.web.views import AdminViews
+from tests.fakecucm import Clock
 from tests.test_web import BASE, LOGIN, login, show, web  # noqa: F401 - pytest fixture
 
 HELP = Path(views.__file__).parent / "templates" / "help"
@@ -43,8 +43,10 @@ def test_login_lands_on_about_as_cucms_home_page(web, monkeypatch):  # noqa: F81
     monkeypatch.setattr(views, "system", lambda: "Debian GNU/Linux 13 (trixie)")
     monkeypatch.setattr(views.socket, "gethostname", lambda: "svc1")
     monkeypatch.setattr(views.platform, "python_version", lambda: "3.13.5")
-    # The phones, PRC's read of CUCM, read 2.5 minutes ago.
-    state.inventory = Inventory(loaded_at=time.monotonic() - 150)
+    # The phones, what PRC shows of CUCM, read 2.5 minutes ago.
+    clock = Clock(monkeypatch)
+    asyncio.run(state.refresh())
+    clock.ahead += 150
     about = login(client)
     assert client.get("/ui/").headers["location"] == f"{BASE}/about"  # PRC's own address
     page = read(about)
@@ -72,26 +74,30 @@ def test_login_lands_on_about_as_cucms_home_page(web, monkeypatch):  # noqa: F81
                         r"\S+, from 192\.0\.2\.7 using HTTPS", again["login"])
 
 
-def test_about_counts_every_read_of_the_phones(web):  # noqa: F811
-    """The phones read again on demand (a phone just added) are a CUCM read too, even while the job fails."""
-    client, state, *_ = web
+def test_about_says_when_cucm_was_read_even_if_it_does_not_answer_now(web, monkeypatch):  # noqa: F811
+    client, state, fake, _ = web
+    clock = Clock(monkeypatch)
     login(client)
-    state.jobs["phones"] = {"error": "timed out", "text": "", "failed_at": time.time()}
-    state.inventory = Inventory(loaded_at=time.monotonic() - 10 * 60)
+    asyncio.run(state.refresh())
+    clock.ahead += 10 * 60
+    fake.list_problems = {"phones": "HTTP 503"}
+    asyncio.run(state.refresh())
     assert home(show(client, "/about"))["facts"][3] == "Last Successful CUCM Read: 10 minutes ago"
 
 
 def test_about_says_when_cucm_was_not_read_yet_and_why(web):  # noqa: F811
-    client, state, *_ = web
+    client, state, fake, _ = web
     login(client)
     assert home(show(client, "/about"))["facts"][3] == "Last Successful CUCM Read: none yet (the service is starting)"
-    state.jobs["phones"] = {"error": "timed out", "text": "", "failed_at": time.time()}
+    fake.list_problems = {"phones": "HTTP 503"}
+    asyncio.run(state.refresh())
     assert home(show(client, "/about"))["facts"][3] == \
         "Last Successful CUCM Read: none yet (the reads fail: see Device > Phone)"
-    state.cucm, state.cucm_missing = None, "CUCM is not set up yet."
+    fake.set_cucm(publisher="")
+    asyncio.run(state.take_settings(asyncio.run(state.apps.settings())))
     page = show(client, "/about")
     assert home(page)["facts"][3] == "Last Successful CUCM Read: none yet (see Status)"
-    assert ("warning", "CUCM is not set up yet.") in page.status
+    assert any(kind == "warning" and "CUCM is not set up yet" in text for kind, text in page.status), page.status
 
 
 def test_far_dates_never_break_a_page(web):  # noqa: F811
@@ -224,9 +230,9 @@ NOT_PAGES = {"/ui", "/ui/", "/ui/go", "/ui/login", "/ui/session", "/ui/static/vo
 
 
 def test_every_page_opens_its_own_help_topic(web):  # noqa: F811
-    client, state, _, admin = web
+    client, _, fake, admin = web
     params = {"name": "SEP001122334455"}
-    state.inventory = Inventory(phones={"SEP001122334455": Phone("SEP001122334455", "Lobby")}, kind=NO_ACCOUNT)
+    fake.add_phone("SEP001122334455", description="Lobby")
     login(client)
     seen = {}
     for route in admin.routes():

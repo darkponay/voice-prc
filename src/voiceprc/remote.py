@@ -4,8 +4,8 @@ Who may control which phone:
 - PRC's admins (the config page's login), every phone; each key they press and each
   number they dial is logged with their user ID;
 - a phone is sent a request only if it is a desk phone of CUCM (cucm/phones.py), one of the
-  remote control account's Controlled Devices as PRC last read them, and registered
-  with an IP address (RisPort70). Its address comes only from CUCM.
+  remote control account's Controlled Devices, and registered with an IP address: CUCM said
+  so 15 minutes ago at most (cucm/common.py). Its address comes only from CUCM.
 
 The remote control account's password (the phones check it with CUCM) counts toward the
 account's lockout each time CUCM refuses it. CUCM locks an account after 5 failed logons in 30
@@ -198,8 +198,8 @@ class Remote:
         self.refused: str | None = None
         self._paused_until = 0.0
         self.accepted = False  # a phone accepted the account since the start or the last refusal
-        # Whether the account still controls a phone that refused it (CUCM read again, no password
-        # sent): set by server.State. None: not asked, the refusal pauses every phone.
+        # Whether the account still controls a phone that refused it (CUCM itself asked again, no
+        # password sent): set by server.State. None: not asked, the refusal pauses every phone.
         self.still_controls = still_controls
         self._retry_seconds = retry_seconds
         self._wait_seconds = wait_seconds

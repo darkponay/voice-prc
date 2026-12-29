@@ -6,7 +6,7 @@ in their place.
 ## Before you begin
 
 - Voice Apps is installed on the server and set up:
-  https://github.com/darkponay/voice-apps, version 1.3.0 or later (its
+  https://github.com/darkponay/voice-apps, version 1.4.1 or later (its
   [Set up](https://github.com/darkponay/voice-apps/blob/main/docs/setup.md)).
 - The server reaches the CUCM publisher on TCP port 8443, and the phones on TCP port 80.
 - The phones are Cisco desk phones with the XML API: 78xx, 88xx, 79xx, 69xx, 89xx, 99xx.
@@ -21,7 +21,7 @@ in their place.
    `https://github.com/darkponay/voice-prc`
 
 3. The page says what it found. Click **Install**, and wait for "Installation Status" to say "Installation successful:
-   Phone Remote Control 0.3.0 is installed and running." (with the version you install). You may leave the page
+   Phone Remote Control 0.4.0 is installed and running." (with the version you install). You may leave the page
    meanwhile: the installation goes on.
 
 The first installation restarts Apache: every application of the server is unreachable for a few seconds.
@@ -40,14 +40,15 @@ PRC uses two CUCM accounts:
 
 | Account | For | Set on |
 |---|---|---|
-| the CUCM account of Voice Apps, for example `voice-apps-api` | reading the phones and where they are registered | Voice Apps Administration, already done. Its roles: below |
+| the CUCM account of Voice Apps, for example `voice-apps-api` | reading the phones, who controls them and where they are registered | Voice Apps Administration, already done. Its roles: below |
 | the remote control account, for example `voice-prc-remote` | the phones: they obey this account only | PRC, in [First setup](#first-setup) |
 
 ### The account that reads CUCM
 
 This is the account of
-[Voice Apps' CUCM setup](https://github.com/darkponay/voice-apps/blob/main/docs/setup.md#cucm-setup). PRC needs more
-roles than Voice Apps alone. In Cisco Unified CM Administration:
+[Voice Apps' CUCM setup](https://github.com/darkponay/voice-apps/blob/main/docs/setup.md#cucm-setup). Voice Apps reads
+the phones with it for PRC, and PRC checks the remote control account with it. This needs more roles than Voice Apps
+alone. In Cisco Unified CM Administration:
 
 1. Open **User Management > User Settings > Access Control Group**, then the group of this account.
 2. In **Related Links**, choose **Assign Role to Access Control Group**, then **Go**.
@@ -55,13 +56,13 @@ roles than Voice Apps alone. In Cisco Unified CM Administration:
 
    | Role | For |
    |---|---|
-   | `Standard AXL API Users` | AXL: the phones, and which ones the remote control account controls |
+   | `Standard AXL API Users` | AXL: the phones, who controls them, and the remote control account |
    | `Standard AXL API Access` | the same |
    | `Standard CCM Admin Users` | RisPort70: where each phone is registered, and its IP address |
    | `Standard SERVICEABILITY Read Only` | the same |
 
-   `Standard AXL Read Only API Access` can take the place of `Standard AXL API Access`: PRC only reads. If CUCM then
-   refuses its reading of the phones, give `Standard AXL API Access` instead.
+   `Standard AXL Read Only API Access` can take the place of `Standard AXL API Access` for PRC, which only reads. If
+   CUCM then refuses the reading of the phones or of the account, give `Standard AXL API Access` instead.
 4. Click **Save**.
 
 Then in Cisco Unified Serviceability, for the publisher:
@@ -127,8 +128,8 @@ Until this is done, the phones are listed, but no screen and no key can be used.
 2. Click a phone that is "Registered" and "Controlled". Its screen shows.
 3. Click **Settings**, or **Applications** if the phone has no Settings key. The screen changes, on the page and on
    the phone.
-4. On the server, as root: `sudo -u voice-prc voice-prc check`. It says whether CUCM lets PRC read all it needs, and
-   which role is missing otherwise ([an example](troubleshoot.md#first-checks)).
+4. On the server, as root: `sudo -u voice-prc voice-prc check`. It says whether PRC gets all it needs from CUCM and from
+   Voice Apps, and what is missing otherwise ([an example](troubleshoot.md#first-checks)).
 
 If something is wrong: [Troubleshoot](troubleshoot.md).
 

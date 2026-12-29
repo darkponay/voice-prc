@@ -51,22 +51,26 @@ once, from `config.example.toml`, and never changes it afterwards. No password i
 
 ### What is read in CUCM
 
-| What | How | When |
+Voice Apps reads the phones, once for all its applications. PRC itself asks CUCM only about its remote control account.
+
+| What | Read by | When |
 |---|---|---|
-| the desk phones: description, type, device pool, owner, lines | AXL, on the publisher | every 5 minutes |
-| the phones that the remote control account controls | the same | the same, and at once when a phone refuses the account |
-| where each phone is registered, and its IP address | RisPort70, on the publisher | every minute |
+| the desk phones: description, type, device pool, owner, lines | Voice Apps (AXL) | every 15 minutes, and when a page opens and they are older than 5 minutes. For a phone that is unknown or not controlled yet: older than 1 minute |
+| the phones that each user controls, and the active end users | the same | the same |
+| where each phone is registered, and its IP address | Voice Apps (RisPort70) | when a page shows it, and before anything is sent to the phone, if it is older than 1 minute |
+| the remote control account: does it exist, which phones does it control, its access control groups | PRC (AXL) | when it is saved or tested, and when a phone refuses it. While CUCM says that it cannot be used: when a page opens, every 5 minutes at most |
 
 - A desk phone is a phone whose device name begins with `SEP`. CTI ports, templates, Jabber and the other devices are
   left out.
-- All is read again at once when the settings of CUCM change. The phones are read again at once when the remote control
-  account changes, and when somebody opens the page of a phone that is unknown or not controlled yet, at most every 30
-  seconds.
-- A read that fails is tried again after 30 seconds. The last good list stays meanwhile.
-- RisPort70 takes 15 queries a minute by default, for all the programs that use it. PRC makes one, or one for each 2000
-  phones. `voice-prc check`, `phones` and `screenshot` make their own.
-- When the publisher changes on Voice Apps Administration, the list is emptied first: nothing goes to an address that
-  another CUCM gave.
+- Voice Apps reads each list once a minute at most, and asks where the phones are twice a minute at most, for 1000
+  phones each time ([its limits](https://github.com/darkponay/voice-apps/blob/main/docs/reference.md#network)). So with
+  more than 1000 phones, the list of the phones takes registrations that are older: one minute for each 1000.
+- A page waits a few seconds for CUCM, then shows what is known. Refresh it to see what came meanwhile.
+- What CUCM says of the account when PRC asks it counts more than an older list of Voice Apps.
+- A reading that fails is asked for again after 30 seconds. The last good list stays meanwhile.
+- When the publisher changes on Voice Apps Administration, all that was known is dropped first: nothing goes to an
+  address that another CUCM gave.
+- Nothing of the phones is in PRC's database: after a restart, PRC asks Voice Apps, which keeps its lists.
 
 ### What is sent to a phone
 
@@ -79,9 +83,9 @@ Both carry the user ID and the password of the remote control account. A phone g
 
 - it is a desk phone of CUCM;
 - the remote control account controls it, as last read;
-- RisPort70 saw it registered, with an IP address, less than 15 minutes ago.
+- CUCM said less than 15 minutes ago that it is registered, with an IP address.
 
-The address always comes from RisPort70, never from the browser. Transfer, Conference and Hold are `Key:FixedFeature1`
+The address always comes from CUCM, never from the browser. Transfer, Conference and Hold are `Key:FixedFeature1`
 to `3` on the 8800, 8900, 9800 and 9900 phones. On the others, Hold is `Key:Hold`. Cisco describes these requests in
 its *Cisco Unified IP Phone Services Application Development Notes*.
 
@@ -107,6 +111,7 @@ So a test that succeeds proves the password and the account, not the network of 
 | Waiting for its turn | 10 seconds, then nothing is sent, and the page says so |
 | Connection to a phone | 3 seconds |
 | Answer of a phone | 12 seconds for a screen, 6 seconds for a key |
+| Waiting for CUCM when a page opens | 8 seconds, then the page shows what is known |
 | Waiting for the screen when a page opens | 15 seconds |
 | A screen less than 1 second old | shown to the other administrators too, unless a key was sent since |
 | A picture | 2048 pixels on each side, 8 MB |
@@ -138,9 +143,10 @@ policies.
   refused.
 - The wrong passwords sent by another program are not in this count. Keep this account for PRC alone.
 
-**The CUCM account of Voice Apps**, with which PRC reads CUCM. After one refusal, PRC stops reading for 35 minutes, then
-sends one request, and so on. A new password saved on Voice Apps Administration is tried within 30 seconds. This pause
-is not kept in the database: `systemctl restart voice-prc` ends it.
+**The CUCM account of Voice Apps**, with which PRC checks the remote control account. After one refusal, PRC asks CUCM
+nothing for 35 minutes, then sends one request, and so on. A new password saved on Voice Apps Administration is tried
+within 30 seconds. This pause is not kept in the database: `systemctl restart voice-prc` ends it. Voice Apps, which
+reads the phones with the same account, has its own pause.
 
 ## Files and folders
 
@@ -153,9 +159,9 @@ is not kept in the database: `systemctl restart voice-prc` ends it.
 | `/var/lib/voice-prc/` | the folder of the database, for the user `voice-prc` only (mode 700) |
 | `/var/lib/voice-prc/voice-prc.db`, `-wal`, `-shm` | the database: the settings, the passwords, the count of refusals, the last settings that Voice Apps gave (mode 600) |
 | `/run/voice-prc/http.sock` | the socket where Apache reaches the service |
-| `/run/voice-apps.d/voice-prc/apps.sock` | the socket where PRC asks Voice Apps who is logged in |
+| `/run/voice-apps.d/voice-prc/apps.sock` | the socket where PRC asks Voice Apps who is logged in, and gets CUCM's settings and phones |
 | `/etc/systemd/system/voice-prc.service` | the service. `voice-prc.service.old`: the one it replaced |
-| `/etc/voice-apps.d/voice-prc.toml` | the product file: Voice Apps reads it for the login and the **Navigation** menu |
+| `/etc/voice-apps.d/voice-prc.toml` | the product file: Voice Apps reads it for the login, the **Navigation** menu, and PRC's right to CUCM's phones (`cucm_phones`) |
 | `/etc/apache2/svc.d/voice-prc.conf` | Apache, port 80: sends `/prc/` to HTTPS |
 | `/etc/apache2/svc-ssl.d/voice-prc-ssl.conf` | Apache, port 443: the pages |
 | `/var/backups/voice-apps/voice-prc/` | Voice Apps' copy of the previous version and of its database |
@@ -172,7 +178,7 @@ original.
 | From | To | Port | For |
 |---|---|---|---|
 | the administrators' browsers | this server | TCP 443 | the pages (TCP 80 only sends to 443) |
-| this server | the CUCM publisher | TCP 8443 | AXL, RisPort70, and the test of the remote control account |
+| this server | the CUCM publisher | TCP 8443 | AXL and the test of the remote control account, for PRC; AXL and RisPort70, for Voice Apps |
 | this server | the phones | TCP 80 | the screens and the keys |
 | the phones | CUCM | TCP 8080 by default | the check of the remote control account (**URL Authentication**) |
 | this server | GitHub and PyPI | TCP 443 | the installation and the upgrades only |
@@ -194,8 +200,8 @@ The phones never call PRC: PRC calls them.
   ```
 
 - **CUCM's images** come from Voice Apps' folder, `/var/www/voice-apps/cucm/`. The pages work without them.
-- **Without Voice Apps**, PRC goes on with the last settings it was given, even after a restart: it reads CUCM as
-  before. But nobody can use its pages.
+- **Without Voice Apps**, nobody can use the pages of PRC, and PRC gets no phones. It keeps the last settings it was
+  given, even after a restart, and goes on by itself when Voice Apps answers again.
 
 `/health` gives the state of the service in JSON. It is not published by Apache; on the server:
 
@@ -205,13 +211,14 @@ curl --unix-socket /run/voice-prc/http.sock http://localhost/health
 
 | Key | What it says |
 |---|---|
-| `ready` | `true` when Voice Apps answers, the phones and their registrations were read, and no read is paused. Else `false`, with the HTTP status 503 |
+| `ready` | `true` when Voice Apps answers, CUCM is set up, and the phones were read. Else `false`, with the HTTP status 503 |
 | `login (voice-apps)` | "answers", "does not answer", or "not asked yet" |
 | `CUCM` | "set up", or what is missing |
-| `paused (CUCM refused the password, retried every 35 minutes)` | the reads that wait: `phones`, `registrations` |
+| `CUCM refused voice-apps' account (minutes before PRC tries again)` | `null` when CUCM did not refuse it to PRC |
 | `phones`, `phones controlled` | how many; `null` before the first read |
 | `remote control paused (CUCM refused the account, minutes left)` | `null` when the phones may be used |
-| `jobs (seconds ago)` | for each read: when it last worked, or its last error |
+| `read by voice-apps` | for each list, and for the addresses: how long ago CUCM was asked |
+| `problems` | why the `phones` or the `addresses` cannot be read now. Empty: all is well |
 
 `ready` does not depend on the remote control account.
 
@@ -224,9 +231,9 @@ curl --unix-socket /run/voice-prc/http.sock http://localhost/health
 - **The password of the remote control account crosses the network in clear**, to each phone. This is why this account
   must have no role, and why PRC refuses Voice Apps' own account there. If Voice Apps takes this same account later, PRC
   stops sending it to the phones.
-- **PRC gets the password of Voice Apps' CUCM account** because Voice Apps knows it as an application that needs it
-  (`cucm_password`, in Voice Apps' own list of products). Its requests to CUCM use HTTPS, and always check CUCM's
-  certificate, as set on Voice Apps Administration.
+- **PRC gets the password of Voice Apps' CUCM account**, to check the remote control account in CUCM, because Voice Apps
+  knows it as an application that needs it (`cucm_password`, in Voice Apps' own list of products). Its requests to CUCM
+  use HTTPS, and always check CUCM's certificate, as set on Voice Apps Administration.
 - **PRC never sees the password of an administrator.** At each page, it asks Voice Apps who is logged in, through a
   socket that only its system user can open.
 - **Every administrator** sees and controls every phone that the remote control account controls, and sets every
@@ -238,8 +245,8 @@ curl --unix-socket /run/voice-prc/http.sock http://localhost/health
 
 Voice Apps runs `deploy/install.sh`, as root. In this order:
 
-1. It stops before any change if the server does not run Debian 13, or if Voice Apps is missing or older than level 8
-   (`voice-apps-update --require 8`).
+1. It stops before any change if the server does not run Debian 13, or if Voice Apps is missing or older than its
+   version 1.4.1 (level 10: `voice-apps-update --require 10`).
 2. It creates the system user `voice-prc`.
 3. It copies the code to `/opt/voice-prc/src`. It installs Voice Apps' library and PRC in `/opt/voice-prc/venv`: their
    Python libraries come from PyPI. It links `/usr/local/bin/voice-prc`.

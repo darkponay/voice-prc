@@ -2,16 +2,16 @@
 
 1. deploy/install.sh writes the bootstrap file (config.example.toml, for the host); there is no database yet;
 2. serve() starts while CUCM is not set up in voice-apps: the pages open and say so, nothing is sent anywhere;
-3. CUCM is set up on Voice Apps Administration: PRC reads the phones at once, without a restart and without anyone
+3. CUCM is set up on Voice Apps Administration: PRC shows the phones at once, without a restart and without anyone
    typing CUCM's settings for it;
 4. an administrator sets the remote control account, which CUCM's authentication service checks, then sees a phone's screen
    and presses a key, at once too;
 5. "voice-prc check" reads the same things, "voice-prc settings" says where each setting comes from;
-6. started again while voice-apps does not run: the phones are read with the settings voice-apps last gave.
+6. started again while voice-apps does not run: PRC waits for it, with the settings it last gave.
 
 serve() itself builds the service, with its jobs and its real clients (uvicorn.Server is replaced by one that serves the app
 through a TestClient, as Apache would send it: /prc/ to /ui/, with X-Voice-Prc-Https). Nothing reaches the network: `Lab`
-answers in place of httpx's connections, for CUCM (AXL, RisPort70, the authentication service) and for the phone. No
+answers in place of httpx's connections, for CUCM (AXL, the authentication service) and for the phone. No
 password ever appears in a response, a log record or the command line's output."""
 
 from __future__ import annotations
@@ -41,7 +41,6 @@ from voiceprc.config import PAGE_SETTINGS
 from voiceprc.store import Store
 from tests.fakecucm import API_PASSWORD, API_USER, CONTROL_PASSWORD, CONTROL_USER
 from tests.test_remote import SCREEN
-from tests.test_risport import device, response
 
 ROOT = Path(__file__).resolve().parents[1]
 INSTALL = ROOT / "deploy" / "install.sh"
@@ -90,8 +89,6 @@ class Lab:
     password was found right."""
 
     ROWS = {
-        "FROM device d": f"<row><devicename>{PHONE}</devicename><devdesc>Lobby</devdesc><modelname>Cisco 7975</modelname>"
-                         "<poolname>DP-Paris</poolname></row>",
         "FROM applicationuser au": f"<row><pk>1</pk><userid>{CONTROL_USER}</userid></row>",
         "FROM applicationuserdevicemap m": f"<row><mapid>1</mapid><devicename>{PHONE}</devicename></row>",
     }
@@ -109,13 +106,11 @@ class Lab:
             self.asked.append(("authenticate", form["UserID"]))
             return httpx.Response(200, text="AUTHORIZED\n")
         user, password = base64.b64decode(request.headers["Authorization"][6:]).decode().split(":", 1)
-        service = {"/axl/": "axl", "/realtimeservice2/services/RISService70": "ris"}.get(path, path)
-        assert host == (PUBLISHER if service in ("axl", "ris") else PHONE_IP)
-        # A phone never sees the account that reads CUCM, and CUCM's services are never sent the phones' one.
+        service = "axl" if path == "/axl/" else path
+        assert host == (PUBLISHER if service == "axl" else PHONE_IP)
+        # A phone never sees the account that reads CUCM, and CUCM's AXL is never sent the phones' one.
         assert (user, password) == ((API_USER, API_PASSWORD) if host == PUBLISHER else (CONTROL_USER, CONTROL_PASSWORD))
         self.asked.append((service, user))
-        if service == "ris":
-            return httpx.Response(200, content=response({"pub": [device(PHONE, ip=PHONE_IP)]}))
         if service == "/CGI/Screenshot":
             return httpx.Response(200, content=SCREEN, headers={"Content-Type": "image/bmp"})
         if service == "/CGI/Execute":
@@ -163,7 +158,8 @@ def health(client, until) -> dict:
 def test_a_fresh_install_from_the_installers_file_to_a_key_pressed_on_a_phone(tmp_path, monkeypatch, capsys, caplog, lab):
     monkeypatch.delenv("VOICE_PRC_CONFIG", raising=False)
     caplog.set_level(logging.DEBUG)
-    fake = FakeVoiceApps("voice-prc", password=True, timezone="Europe/Paris")
+    fake = FakeVoiceApps("voice-prc", password=True, phones=True, timezone="Europe/Paris")
+    fake.add_phone(PHONE, PHONE_IP, description="Lobby")  # nobody controls it yet
     fake.set_cucm(publisher="", api_user="", password="")  # its own setup is not finished
     for module in (cli, server_module, voiceapps_client):  # wherever serve() and the commands make their client
         if hasattr(module, "VoiceApps"):
@@ -203,8 +199,8 @@ def test_a_fresh_install_from_the_installers_file_to_a_key_pressed_on_a_phone(tm
         answer = health(client, lambda h: h["ready"])
         assert answer["CUCM"] == "set up" and answer["phones"] == 1 and answer["phones controlled"] == 0
         page = shown(client, "/ui/phones")
-        assert PHONE in page and "Registered with pub" in page and PHONE_IP in page and "Not controlled" in page
-        assert {service for service, _ in lab.asked} == {"axl", "ris"}  # nothing to the phone
+        assert PHONE in page and f"Registered with {PUBLISHER}" in page and PHONE_IP in page and "Not controlled" in page
+        assert lab.asked == []  # voice-apps read all this; and nothing went to the phone
 
         # ----- 4. the remote control account, the phone's screen, a key ------------------------------
         page = read(client.get("/ui/settings/remote"))
@@ -214,7 +210,8 @@ def test_a_fresh_install_from_the_installers_file_to_a_key_pressed_on_a_phone(tm
         assert saved.status_code == 303, read(saved).status
         assert lab.asked.count(("authenticate", CONTROL_USER)) == 1
         shown(client, "/ui/settings/remote")
-        health(client, lambda h: h["phones controlled"] == 1)
+        # CUCM has just said it: the page does not wait for voice-apps' next reading.
+        assert client.get("/health").json()["phones controlled"] == 1
         assert PHONE in shown(client, f"/ui/phones/{PHONE}")
         token = re.search(r'name="csrf" value="([^"]+)"', client.get(f"/ui/phones/{PHONE}").text).group(1)
         screen = client.get(f"/ui/phones/{PHONE}/screen", headers={"X-CSRF-Token": token})
@@ -225,6 +222,7 @@ def test_a_fresh_install_from_the_installers_file_to_a_key_pressed_on_a_phone(tm
     served(monkeypatch, first_day)
     assert cli.serve(cfg) == 0
 
+    fake.lists["app_users"][CONTROL_USER] = [PHONE]  # which comes, and says the same
     # ----- 5. the commands --------------------------------------------------------------------
     assert cli.main(["-c", str(config), "check"]) == 0
     out = capsys.readouterr().out
@@ -240,14 +238,14 @@ def test_a_fresh_install_from_the_installers_file_to_a_key_pressed_on_a_phone(tm
     fake.down = True
 
     def without_voice_apps(client):
-        answer = health(client, lambda h: h["phones controlled"] == 1 and h["login (voice-apps)"] == "does not answer")
-        assert answer["ready"] is False and answer["CUCM"] == "set up"  # the phones are read, the pages wait
+        answer = health(client, lambda h: "phones" in h["problems"] and h["login (voice-apps)"] == "does not answer")
+        assert answer["ready"] is False and answer["CUCM"] == "set up" and answer["phones"] is None
         assert client.get("/ui/phones").status_code == 503
 
     served(monkeypatch, without_voice_apps)
     before = len(lab.asked)
     assert cli.serve(cli.effective_config(config)) == 0
-    assert ("axl", API_USER) in lab.asked[before:]
+    assert lab.asked[before:] == []
 
     store = Store(database)
     try:

@@ -40,12 +40,13 @@ Two columns say whether you can use a phone:
 |---|---|---|
 | **Status** | Registered, PartiallyRegistered | the phone is in service. The name of its CUCM node follows: "Registered with cucm-sub" |
 | | UnRegistered, Rejected | the phone is not in service: PRC cannot reach it |
-| | Unknown | CUCM does not know where the phone is (it was not connected since CUCM started), or PRC could not read it for 15 minutes |
+| | Unknown | CUCM knows no registration of the phone (it was not connected since CUCM started), or did not say for 15 minutes where it is |
 | **Remote Control** | Controlled | the remote control account controls the phone: you can see its screen and press its keys |
 | | Not controlled | [let PRC control it](#let-prc-control-another-phone) |
 
-PRC reads the phones every 5 minutes, and their registration every minute. The Status box says when the phones were last
-read in CUCM.
+The list is 5 minutes old at most, and the registrations one minute (one more minute for each 1000 phones above the
+first 1000). When they are older, they are read again in CUCM as the page opens: this may take a few seconds. The Status
+box says when the phones were last read, and why when CUCM does not answer.
 
 ## See the screen of a phone
 
@@ -96,8 +97,8 @@ are dropped. Dial it as from the phone itself, with the prefix for outside calls
 1. In Cisco Unified CM Administration, open **User Management > Application User**, then the remote control account.
 2. In **Device Information**, move the phone to **Controlled Devices**, then **Save**.
 3. Check that **Web Access** is **Enabled** on the phone ([The phones](setup.md#the-phones)).
-4. In PRC, open the page of the phone. PRC reads CUCM again when the phone is not controlled yet, at most every 30
-   seconds.
+4. In PRC, open the page of the phone. While the phone is not controlled, its page has CUCM read again, once a minute at
+   most: if the page still says so, refresh it after a minute.
 
 A phone that was just added to CUCM is in the list after 5 minutes at most.
 
@@ -157,7 +158,7 @@ An alias makes it shorter: `alias voice-prc='sudo -u voice-prc voice-prc'`
 
 | Command | What it does |
 |---|---|
-| `voice-prc check` | tests the login (Voice Apps), CUCM as PRC reads it, and the database; ends with 1 when the login does not answer or CUCM does not work |
+| `voice-prc check` | tests the login (Voice Apps), what CUCM says of the remote control account, the phones that Voice Apps gives, and the database; ends with 1 when one of the first three does not work |
 | `voice-prc check --login` | the same without CUCM: nothing is sent to it |
 | `voice-prc phones [TEXT]` | lists the desk phones: model, registration, IP address, controlled or not, numbers. With TEXT: those whose name, description or number holds it |
 | `voice-prc screenshot SEP... FILE.png` | saves the screen of a phone in a file; ends with 1 when the screen was not taken |
@@ -166,10 +167,10 @@ An alias makes it shorter: `alias voice-prc='sudo -u voice-prc voice-prc'`
 
 - `-c FILE`, before the command, names another configuration file, and `-v` shows more messages.
 - A command ends with 2 when the configuration file or the database cannot be used, and `phones` and `screenshot` when
-  they cannot read CUCM. It says why.
+  Voice Apps does not give them the phones. It says why.
 - No command changes a setting: the pages do.
-- `check`, `phones` and `screenshot` send the password of the CUCM account once more each time. Do not repeat them
-  while CUCM refuses it.
+- `check` sends the password of the CUCM account once more each time. Do not repeat it while CUCM refuses it. `phones`
+  and `screenshot` ask only Voice Apps.
 - `screenshot` sends nothing to the phone if the remote control account was refused less than 30 minutes ago.
 
 ```bash

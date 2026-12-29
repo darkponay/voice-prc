@@ -16,10 +16,10 @@ screen as the phone redrew it. The script only saves the page load: it sends the
 fetch() and reads the screen again (at once after a key, every phones.live_view_seconds while
 “Start Live View” is on and the tab is visible).
 
-A request reaches a phone only if: the phone is a desk phone of CUCM, the remote control
-account controls it (as PRC last read its Controlled Devices), and RisPort70 last saw it
-registered, with an IP address (the address is never taken from the request). See remote.py
-for the remote control account's password and what happens when a phone refuses it.
+A request reaches a phone only if: the phone is a desk phone of CUCM, the remote control account controls it, and CUCM
+said, 15 minutes ago at most, that it is registered, with an IP address (the address is never taken from the request).
+Voice Apps reads all this in CUCM; PRC asks for what a page needs, just before (server.State.look_up). See remote.py for
+the remote control account's password and what happens when a phone refuses it.
 
 The key and dial forms check the session's CSRF token and the Origin, as every form, but not a
 single-use form token: pressing the same key twice is two presses. The live view's GET checks the
@@ -49,7 +49,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
 
-from voiceprc.cucm.phones import Phone
+from voiceprc.cucm.phones import Phone, Registration
 from voiceprc.phone import keys as phone_keys
 from voiceprc.remote import SETTLE_SECONDS, RemoteError, Screen, not_done
 from voiceprc.server import account_off
@@ -57,18 +57,16 @@ from voiceprc.server import account_off
 if TYPE_CHECKING:
     from voiceapps_client import Session
 
-    from voiceprc.cucm.risport import Registration
-
 log = logging.getLogger(__name__)
 
 REMOTE_SCRIPT = "/static/remote.js"
 PHONES_PATH = "/phones"
-PHONES_NOT_READ = ("Reading the phones in CUCM fails ({tries}). {text} PRC tries again every 30 seconds; its log "
-                   "says more (journalctl -u voice-prc).")
-REGISTRATIONS_NOT_READ = ("Reading in CUCM where the phones are registered fails ({tries}). {text} PRC tries again "
-                          "every 30 seconds; its log says more (journalctl -u voice-prc).")
+PHONES_NOT_READ = ("The phones and who controls them cannot be read in CUCM now. {why} Voice Apps, which reads them, tries "
+                   "again.")
+ADDRESSES_NOT_READ = ("CUCM does not say now where all the phones are registered. {why} Voice Apps, which asks it, tries "
+                      "again.")
 SCREEN_WAIT_SECONDS = 15  # the page waits this long for the phone's screen (an older phone takes a few seconds)
-RELOAD_WAIT_SECONDS = 8  # and this long for CUCM, when it reads the phones again
+LOOK_UP_SECONDS = 8  # and this long for CUCM's phones, when what is known of them is not young enough
 JSON_ACCEPT = "application/json"  # remote.js's requests ask for JSON; a plain form gets a redirect
 NUMBER_MAX = 64
 
@@ -95,14 +93,13 @@ NO_PHONE_YET = "No phone read yet."
 NOT_IN_CUCM = "This phone is not in CUCM (or no longer is)."
 GONE = "This phone is not in CUCM (or no longer is), as PRC last read it."
 NOT_CONTROLLED = ("The remote control account {user} does not control {name}: in Cisco Unified CM Administration, add "
-                  "{name} to its Controlled Devices (see the documentation, “CUCM setup”). PRC reads them "
-                  "again every 5 minutes.")
-NOT_REGISTERED = "{name} is not registered with CUCM (RisPort70: {status}): PRC cannot reach it."
-NO_REGISTRATION = ("PRC does not know where {name} is registered yet (RisPort70 not read for a while): try "
-                   "again in a moment.")
-REGISTRATIONS_STOPPED = ("PRC cannot read CUCM now, and no longer knows where {name} is registered: nothing is "
-                         "sent to it.")
-NO_IP = "{name} is registered, but RisPort70 gives no IP address for it."
+                  "{name} to its Controlled Devices (see the documentation, “CUCM setup”), then refresh this page: a change "
+                  "shows after a minute at most.")
+NOT_REGISTERED = "{name} is not registered with CUCM ({status}): PRC cannot reach it."
+NOWHERE = "no registration known"  # its status then
+NO_REGISTRATION = "PRC does not know where {name} is registered: nothing is sent to it. Try again in a moment."
+REGISTRATIONS_STOPPED = "PRC does not know where {name} is registered: nothing is sent to it. {why}"
+NO_IP = "{name} is registered, but CUCM gives no IP address for it."
 SCREEN_SLOW = "{name} has not sent its screen yet: refresh the page in a moment."
 UNKNOWN_KEY = "This key does not exist."
 BAD_NUMBER = "Type a number of 1 to 32 digits (0-9, * and #, a + in front)."
@@ -122,7 +119,7 @@ class Target:
 
 
 def _registration_text(reg: Registration | None) -> str:
-    if reg is None:
+    if reg is None or not reg.status:
         return "Unknown"
     return reg.status + (f" with {reg.node}" if reg.node and reg.registered else "")
 
@@ -130,6 +127,11 @@ def _registration_text(reg: Registration | None) -> str:
 def _lines(cells: list[Cell]) -> Any:
     """Several texts of one cell, one under the other."""
     return dataclasses.replace(cells[0], more=tuple(cells[1:])) if cells else ""
+
+
+def _sentence(text: str) -> str:
+    """A reason of Voice Apps ("reading the phones in CUCM: HTTP 403"), as a sentence."""
+    return text[:1].upper() + text[1:] + ("" if text.endswith((".", "!", "?")) else ".")
 
 
 def _data_uri(png: bytes) -> str:
@@ -203,11 +205,12 @@ class PhonePages:
         ])
 
     async def phones(self, request: Request) -> Response:
-        """“Find and List Phones”: the desk phones as PRC last read them (CUCM, RisPort70)."""
+        """“Find and List Phones”: the desk phones, as Voice Apps read them in CUCM a few minutes ago at most."""
         session, refused = await self._guard(request, post=False)
         if refused is not None:
             return refused
         state = self.state
+        await self.bounded(session, state.look_up_all(), seconds=LOOK_UP_SECONDS)
         inventory = state.inventory
         listed = sorted(inventory.phones.values(), key=lambda p: p.key) if inventory is not None else []
         found = listing(request.query_params, session.lists, "phones", path=PHONES_PATH, columns=COLUMNS, search=SEARCH,
@@ -217,12 +220,15 @@ class PhonePages:
         messages = [*found.result]
         if read_at is not None:
             messages.append(("info", READ_ON.format(when=self.when(read_at))))
-            if listed and state.registrations_at is None and not (state.jobs.get("registrations") or {}).get("error"):
+            if (listed and not state.trouble.get("addresses")
+                    and all(state.common.address_age(phone.name) is None for phone in listed)):
                 messages.append(("warning", NOT_REGISTERED_YET))
-        elif self._reading():
+        elif state.cucm_known and not state.trouble.get("phones"):
             messages.append(("warning", NOT_READ_YET))
         # Why the phones are not read, or no longer: said, not "in a moment" forever.
-        messages += [*self._failing("phones", PHONES_NOT_READ), *self._failing("registrations", REGISTRATIONS_NOT_READ)]
+        messages += [("error", text.format(why=_sentence(state.trouble[what])))
+                     for what, text in (("phones", PHONES_NOT_READ), ("addresses", ADDRESSES_NOT_READ))
+                     if state.trouble.get(what)]
         if inventory is not None:
             problem = self._account_off()
             if problem:
@@ -234,20 +240,6 @@ class PhonePages:
             "voiceapps/findlist.html", session, title="Find and List Phones", topic="phones", messages=messages,
             listing=found, rows=[self._phone_row(phone) for phone in shown], name="Phone",
             empty=NO_PHONE_YET if inventory is None else NO_PHONE)
-
-    def _failing(self, job: str, text: str) -> list[tuple[str, str]]:
-        """What to say of a job (server.State.jobs) whose last read of CUCM failed. A refused password is said on
-        every page already (_cucm_notice)."""
-        status = self.state.jobs.get(job) or {}
-        if not status.get("error") or status.get("paused"):
-            return []
-        tries = status.get("failures") or 1
-        return [("error", text.format(text=status["text"], tries=f"{tries} {texts.plural('try', 'tries', tries)}"))]
-
-    def _reading(self) -> bool:
-        """The phones are not read yet, and will be in a moment: nothing keeps PRC from it."""
-        state = self.state
-        return state.inventory is None and state.cucm is not None and not (state.jobs.get("phones") or {}).get("error")
 
     def _account_off(self) -> str | None:
         """Why no phone at all can be controlled, None when nothing is wrong with the remote control account."""
@@ -261,29 +253,27 @@ class PhonePages:
     # ----- one phone -----------------------------------------------------------------------
 
     async def _target(self, session: Session, name: str) -> Target | None:
-        """The phone named in the address, and whether requests may go to it; None: not a desk
-        phone of CUCM. A phone not found, or not controlled yet, makes PRC read the phones
-        again (at most every 30 seconds): it may have been added a moment ago."""
+        """The phone named in the address, and whether requests may go to it; None: not a desk phone of CUCM. A phone not
+        found, or not controlled yet, makes PRC ask for the phones again (state.look_up)."""
         state = self.state
+        await self.bounded(session, state.look_up(name), seconds=LOOK_UP_SECONDS)
         inventory = state.inventory
-        if inventory is None:
+        phone = None if inventory is None else inventory.get(name)
+        if phone is None:
             return None
-        phone = inventory.get(name)
-        if phone is None or not inventory.controls(phone.name):
-            await self.bounded(session, state.reload_phones(), seconds=RELOAD_WAIT_SECONDS)
-            inventory = state.inventory
-            phone = None if inventory is None else inventory.get(name)  # None: another CUCM was set meanwhile
-            if phone is None:
-                return None
         reg = state.registration(phone.name)
         if not inventory.controls(phone.name):
             problem = self._account_off() or NOT_CONTROLLED.format(user=inventory.account, name=phone.name)
             return Target(phone, reg, None, problem, 409, controlled=False)
+        if state.cucm is None:  # after a refusal, CUCM could not be asked whether the account controls the phone
+            return Target(phone, reg, None, state.cucm_missing, 503)
         if reg is None:
-            text = REGISTRATIONS_STOPPED if self._cucm_notice() else NO_REGISTRATION  # the notice is on every page
-            return Target(phone, reg, None, text.format(name=phone.name), 503)
+            why = state.trouble.get("addresses") or state.trouble.get("phones")
+            text = REGISTRATIONS_STOPPED.format(name=phone.name, why=_sentence(why)) if why else \
+                NO_REGISTRATION.format(name=phone.name)
+            return Target(phone, reg, None, text, 503)
         if not reg.registered:
-            return Target(phone, reg, None, NOT_REGISTERED.format(name=phone.name, status=reg.status), 409)
+            return Target(phone, reg, None, NOT_REGISTERED.format(name=phone.name, status=reg.status or NOWHERE), 409)
         if not reg.ips:
             return Target(phone, reg, None, NO_IP.format(name=phone.name), 409)
         if state.remote.client is None:
@@ -313,7 +303,8 @@ class PhonePages:
         """_target found none: 404, unless the phones were not read yet (after a start, or with another CUCM)."""
         unread = self.state.inventory is None
         if wants_json:
-            text = self._cucm_notice() or NOT_READ if unread else NOT_IN_CUCM
+            why = self._cucm_notice() or _sentence(self.state.trouble.get("phones") or NOT_READ)
+            text = why if unread else NOT_IN_CUCM
             return JSONResponse({"ok": False, "error": text, "text": text}, status_code=503 if unread else 404,
                                 headers=self._headers)
         if unread:

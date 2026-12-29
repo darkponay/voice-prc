@@ -40,13 +40,14 @@ The installer is nearly the same code in PDM, UMB, PRC, CLM and STM: a correctio
 |---|---|
 | `cli.py` | the commands |
 | `config.py` | reads and checks `config.toml`, and the settings of the pages |
-| `server.py` | the service: its jobs that read CUCM, `/health`, Voice Apps' settings when they change |
+| `server.py` | the service: when it asks for the phones again, `/health`, Voice Apps' settings when they change |
 | `remote.py` | what may be sent to a phone: the turns, the refusals of the remote control account, the pauses |
 | `phone/client.py` | the web server of a phone: its screen and its keys |
 | `phone/keys.py` | the keys and the numbers that may be sent |
 | `phone/image.py` | the picture of a screen, as a PNG |
-| `cucm/axl.py`, `cucm/risport.py`, `cucm/soap.py` | the requests to CUCM |
-| `cucm/phones.py` | the phones and the remote control account, as read from CUCM |
+| `cucm/common.py` | the phones, who controls them and where they are registered, as Voice Apps reads them in CUCM (`voiceapps_client.phones`) |
+| `cucm/phones.py` | the phones as PRC sees them, and what it asks CUCM about the remote control account |
+| `cucm/axl.py`, `cucm/soap.py`, `cucm/clients.py` | PRC's own requests to CUCM |
 | `cucm/authurl.py` | the test of the remote control account, as the phones make it |
 | `cucm/explain.py` | what a failed request to CUCM means, for the pages and `voice-prc check` |
 | `store.py` | the database |
@@ -64,7 +65,12 @@ Rules to keep:
 
 - **Never send a refused password again.** Everything that sends the password of the remote control account goes
   through `remote.py`, which counts the refusals.
-- **The browser gives the name of a phone, never an address.** The address comes from RisPort70.
+- **The browser gives the name of a phone, never an address.** The address comes from CUCM, by Voice Apps.
+- **No address of another CUCM.** The phones that Voice Apps gives count only while they are about the publisher of the
+  settings (`CommonPhones.about`), compared each time.
+- **What CUCM has just said of the account counts more than an older list** (`State.told`): else a phone that refused
+  the account would get its password again.
+- **Ask Voice Apps for the phones, never CUCM.** It reads them once for every application.
 - **No password in a page, a log or a message.** The tests look for them.
 - **The database**: add a step at the end of `MIGRATIONS`, in `store.py`. Never change a step that exists.
 - **A new page** needs its topic in the online help, and a sentence in [Use](use.md).
@@ -104,5 +110,6 @@ PRC was written from Cisco's documents, and tested with a CUCM and phones played
 - **An end user as remote control account**: how its Controlled Devices are read
   (`enduserdevicemap.tkuserassociation = 1`).
 - **The lock of an account by CUCM** after wrong passwords from the phones.
+- **The phones as Voice Apps gives them**, with a real CUCM: how long a page waits, and with thousands of phones.
 - **A change of Voice Apps' settings** while PRC runs, on a real server.
 - **The look of the phone's page** next to the pages of CUCM.

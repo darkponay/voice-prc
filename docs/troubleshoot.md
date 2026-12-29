@@ -24,8 +24,9 @@ Configuration  /etc/voice-prc/config.toml
 Settings       1 set on the config page, 1 default (see "voice-prc settings")
 Login          voice-apps answers on /run/voice-apps.d/voice-prc/apps.sock: CUCM publisher cucm-pub.example.net, time zone Europe/Paris
 AXL            https://cucm-pub.example.net:8443/axl/  OK as voice-apps-api, CUCM 15.0.1.12900(234)
-Phones         120 desk phone(s) in CUCM, 118 controlled by the remote control account voice-prc-remote (System > Remote Control Settings)
-RisPort70      cucm-pub.example.net  OK: 112 of the 120 desk phones registered
+Account        voice-prc-remote (System > Remote Control Settings): an application user, 118 desk phone(s) among its Controlled Devices
+Phones         120 desk phone(s) in CUCM, 118 controlled by the remote control account, as voice-apps reads them
+Addresses      112 of the 120 desk phones registered
 Database       /var/lib/voice-prc/voice-prc.db: OK
 ```
 
@@ -43,7 +44,7 @@ the heading when there is no sentence.
 | What you see | Why | What to do |
 |---|---|---|
 | The browser finds nothing at `https://svc.example.net/` | Apache or the server is stopped | `apache2ctl configtest`, then `systemctl restart apache2` |
-| "The common login of this server does not answer", or `voice-apps does not answer on ...` from `voice-prc check` | Voice Apps' service is stopped: nobody can open the pages. PRC still reads CUCM meanwhile | `systemctl restart voice-apps`; its log: `journalctl -u voice-apps` |
+| "The common login of this server does not answer", or `voice-apps does not answer on ...` from `voice-prc check` | Voice Apps' service is stopped: nobody can open the pages, and PRC gets no phones | `systemctl restart voice-apps`; its log: `journalctl -u voice-apps` |
 | Apache's "Service Unavailable" at `/prc/` | PRC's service is stopped | `systemctl restart voice-prc`, then the first checks above |
 | The login page comes back again and again | PRC's Apache file is not the one of its installer | [Install it again](setup.md#install), with the same link |
 | "voice-prc is not among the applications of this server now" | PRC was installed or upgraded a moment ago, or its product file, `/etc/voice-apps.d/voice-prc.toml`, is missing or wrong | Wait a minute. If it stays, install it again, with the same link |
@@ -84,62 +85,72 @@ file: it is set on the pages, or on Voice Apps Administration for what every app
 The pages say it, and so does `sudo -u voice-prc voice-prc check`. The settings of CUCM are on Voice Apps
 Administration, **System > CUCM Settings**. PRC takes a change there within 30 seconds, without a restart.
 
-On **Device > Phone**, the message begins with "Reading the phones in CUCM fails" or "Reading in CUCM where the phones
-are registered fails". What follows is in the table.
+### The phones
 
-Meanwhile the list of the phones stays as it was last read. When PRC cannot read where they are registered, their
-screens and their keys work for 15 minutes more, then stop: it no longer knows their addresses.
+Voice Apps reads them for PRC. Meanwhile the list stays as it was last read. When CUCM does not say where the phones are
+registered, their screens and their keys work for 15 minutes more, then stop: PRC no longer knows their addresses.
+
+| What you see | Why | What to do |
+|---|---|---|
+| "The phones and who controls them cannot be read in CUCM now. ..." | CUCM refuses this reading to Voice Apps, or does not answer it. The reason follows | [Voice Apps' table on the phones](https://github.com/darkponay/voice-apps/blob/main/docs/troubleshoot.md#the-phones-that-the-applications-ask-for), then [its table on CUCM](https://github.com/darkponay/voice-apps/blob/main/docs/troubleshoot.md#cucm) |
+| "CUCM does not say now where all the phones are registered. ..." | The same, for the addresses. "HTTP 403": a role is missing, `Standard CCM Admin Users` or `Standard SERVICEABILITY Read Only` ([CUCM setup](setup.md#cucm-setup)). "HTTP 404": **SOAP - Real-Time Service APIs** does not run | The same first table |
+| "Voice Apps does not give PRC the phones of CUCM (...)" | Voice Apps is too old, or PRC's product file was changed by hand | [Upgrade Voice Apps](https://github.com/darkponay/voice-apps/blob/main/docs/setup.md#upgrade), then install PRC again, with the same link |
+| "voice-apps has not read the phones in CUCM yet: ...", from a command | Voice Apps was just installed, or CUCM refuses. The reason follows | Try again after a minute, then the first table |
+
+On the server, `sudo -u voice-apps voice-apps phones` reads them now, and says what is wrong.
+
+### The remote control account in CUCM
+
+PRC itself asks CUCM about this account. These messages come from **Save**, **Test Account** and `voice-prc check`:
 
 | What you see | Why | What to do |
 |---|---|---|
 | "CUCM is not set up yet" | Voice Apps does not know the CUCM publisher | Set it up on Voice Apps Administration |
 | "PRC does not know CUCM's settings yet" | Voice Apps never answered since PRC was installed | `systemctl status voice-apps`, then `systemctl restart voice-apps` |
-| "voice-apps gives PRC no CUCM account to read the phones with" | The setup of Voice Apps is not finished, or `/etc/voice-apps.d/voice-prc.toml` was changed by hand | Finish the setup, or install PRC again with the same link |
+| "voice-apps gives PRC no CUCM account to check the remote control account with" | The setup of Voice Apps is not finished, or `/etc/voice-apps.d/voice-prc.toml` was changed by hand | Finish the setup, or install PRC again with the same link |
 | "CUCM refuses the password of the account voice-apps-api (locked?)", "CUCM refuses the account voice-apps-api or its password (HTTP 401)" | The account is locked, or its password changed in CUCM | [CUCM refuses the password](#cucm-refuses-the-password) |
 | "refuses AXL (HTTP 403)" | A role is missing | Give `Standard AXL API Users` and `Standard AXL API Access` ([CUCM setup](setup.md#cucm-setup)) |
-| "refuses its reading of the phones" | The read-only role is not enough here | Give `Standard AXL API Access` instead of `Standard AXL Read Only API Access` |
-| "refuses RisPort70 (HTTP 403)" | A role is missing | Give `Standard CCM Admin Users` and `Standard SERVICEABILITY Read Only` |
+| "refuses PRC's reading of the remote control account" | The read-only role is not enough here | Give `Standard AXL API Access` instead of `Standard AXL Read Only API Access` |
 | "does not answer AXL (HTTP 404)" | The service is not active | Cisco Unified Serviceability, **Tools > Service Activation**: **Cisco AXL Web Service** |
-| "does not answer RisPort70 (HTTP 404)" | The service does not run | Cisco Unified Serviceability, **Tools > Control Center - Network Services**: **SOAP - Real-Time Service APIs** |
-| "PRC cannot reach ... on port 8443", "does not answer on port 8443", "does not answer RisPort70 on port 8443" | The name of the publisher, the network or a firewall | Check the publisher on CUCM Settings, then TCP port 8443 from this server |
+| "PRC cannot reach ... on port 8443", "does not answer on port 8443" | The name of the publisher, the network or a firewall | Check the publisher on CUCM Settings, then TCP port 8443 from this server |
 | "The CUCM certificate set on Voice Apps Administration cannot be loaded" | The text of the certificate is damaged | Paste it again on CUCM Settings |
 | "The certificate presented by ... is not recognized" | CUCM has a new certificate, or one that this server does not trust | [CUCM's certificate](https://github.com/darkponay/voice-apps/blob/main/docs/troubleshoot.md#cucm) |
 | "is not issued for this name" | The publisher is set by its address or its short name | Set the full name of CUCM's Tomcat certificate on CUCM Settings |
 | "The certificate presented by ... has expired" | CUCM's Tomcat certificate is too old | Renew it in CUCM |
 | "CUCM refuses the AXL request" | The AXL version set is newer than CUCM | Set CUCM's own version on CUCM Settings: 15.0 for CUCM 15 |
-| "CUCM is limiting requests right now" | Other programs ask CUCM a lot too | Wait: PRC tries again by itself |
+| "CUCM is limiting requests right now" | Other programs ask CUCM a lot too | Wait a minute, then try again |
 | "CUCM answered in an unexpected way" | A fault in CUCM, or another server than CUCM | Read the reason that follows, and check the publisher on CUCM Settings |
 
 ### CUCM refuses the password
 
-This is about the account of Voice Apps, `voice-apps-api`. So that CUCM does not lock it, PRC stops reading CUCM. It
-then tries once every 35 minutes, and the pages say when the next try is.
+This is about the account of Voice Apps, `voice-apps-api`. So that CUCM does not lock it, PRC asks CUCM nothing more. It
+then tries once every 35 minutes at most, and the pages say when it may. The remote control account cannot be tested nor
+changed meanwhile. Voice Apps, which reads the phones with the same account, waits too.
 
 1. In CUCM, open **User Management > Application User**, the account, then **Edit Credential**.
    **Time Locked Due to Failed Logon Attempts** says whether it is locked.
 2. **It is locked**: find who sends a wrong password. Then check **Reset Hack Count** and **Save**, or wait for the end
-   of the lock. PRC goes on by itself at its next try. To make it try at once: `systemctl restart voice-prc`
+   of the lock. PRC and Voice Apps go on by themselves at their next try. To make PRC try at once:
+   `systemctl restart voice-prc`
 3. **Its password changed**: save the new one on Voice Apps Administration, **System > CUCM Settings**. PRC takes it
    within 30 seconds. To save the same password again changes nothing for PRC.
 
-Do not repeat `voice-prc check` meanwhile: it sends the password each time.
+Do not repeat `voice-prc check` nor `voice-apps phones` meanwhile: they send the password each time.
 
 ## A phone is missing, or cannot be used
 
 | What you see | Why | What to do |
 |---|---|---|
 | The phone is not in the list | A search is active | **Clear Filter** |
-| | It was added to CUCM a moment ago | Wait 5 minutes |
+| | It was added to CUCM a moment ago | Wait 5 minutes, then open the list again |
 | | It is not a desk phone: its device name does not begin with `SEP` | Nothing: Jabber and CTI ports have no screen that PRC can read |
 | "The phones have not been read in CUCM yet" | PRC has just started | Wait a moment. If it stays: [PRC does not read CUCM](#prc-does-not-read-cucm) |
-| "Where the phones are registered has not been read yet", and every **Status** is Unknown | PRC has just started | Wait a minute, and refresh the page |
+| "Where the phones are registered has not been read yet", and every **Status** is Unknown | PRC has just started, or CUCM is slow to answer | Wait a moment, and refresh the page |
 | "This phone is not in CUCM (or no longer is)" | It was deleted, or its name is not the one of the address | Open it from the list |
 | "The remote control account voice-prc-remote does not control SEP..." | The phone is not in its Controlled Devices | [Let PRC control another phone](use.md#let-prc-control-another-phone) |
-| "is not registered with CUCM (RisPort70: ...)" | The phone is off, disconnected, or refused by CUCM | Look at the phone, and at its page in CUCM |
-| "PRC does not know where ... is registered yet" | CUCM does not know this phone: it was not connected since CUCM started | Connect the phone, and wait a minute |
-| | PRC has just started, or cannot read where the phones are registered | Wait a minute. If it stays for every phone: [PRC does not read CUCM](#prc-does-not-read-cucm), or "registrations" in the [log](#logs) |
-| "PRC cannot read CUCM now, and no longer knows where ... is registered" | CUCM has not been read for 15 minutes | [PRC does not read CUCM](#prc-does-not-read-cucm) |
-| "is registered, but RisPort70 gives no IP address for it" | CUCM does not know its address | Reset the phone in CUCM |
+| "is not registered with CUCM (...)" | The phone is off, disconnected, or refused by CUCM. "no registration known": it was not connected since CUCM started | Look at the phone, and at its page in CUCM. Refresh the page a minute after the phone is back |
+| "PRC does not know where ... is registered: nothing is sent to it." | CUCM did not say for 15 minutes where this phone is. When there is a reason, it follows | Refresh the page after a minute. If it stays: [PRC does not read CUCM](#prc-does-not-read-cucm) |
+| "is registered, but CUCM gives no IP address for it" | CUCM does not know its address | Reset the phone in CUCM |
 
 ## The screen or the keys do not work
 
@@ -183,6 +194,8 @@ curl -s -m 10 -o /dev/null -w '%{http_code}\n' http://192.0.2.50/CGI/Screenshot
 | "is both an application user and an end user in CUCM" | The phones could check one or the other | Take an account of one kind only |
 | "is an inactive end user in CUCM" | It probably left the LDAP directory | Take an application user |
 | "controls no phone in CUCM" | Its Controlled Devices are empty | [Add the phones](use.md#let-prc-control-another-phone) |
+| "controls no phone in CUCM, or is not a CUCM user" | One or the other: Voice Apps' lists do not say which | **Test Account** says which |
+| "PRC does not know the CUCM account of this server's applications" | Voice Apps does not give it: PRC cannot tell whether the two accounts are different, and sends nothing | See "voice-apps gives PRC no CUCM account" in [the table above](#the-remote-control-account-in-cucm) |
 | "is also the CUCM account of this server's applications", "cannot be the CUCM account of this server's applications" | Its password would go in clear to the phones | Create an account for PRC alone |
 | "belongs to ... The phones receive its password in clear" | The account is in an access control group: it has rights | Remove it from the group in CUCM |
 | "PRC could not read the account voice-prc-remote in CUCM." | PRC does not read CUCM: the password was not tested | The reason that follows is in [PRC does not read CUCM](#prc-does-not-read-cucm) |
@@ -223,7 +236,7 @@ installation, `WARNING:` what is still to be done.
 
 | What you see | Why | What to do |
 |---|---|---|
-| "... needs voice-apps level 8: upgrade Voice Apps first.", "install or upgrade voice-apps (level 8) first" | Voice Apps is missing, or too old. Nothing was changed | [Upgrade Voice Apps](https://github.com/darkponay/voice-apps/blob/main/docs/setup.md#upgrade), then install PRC again |
+| "... needs voice-apps level 10: upgrade Voice Apps first.", "install or upgrade voice-apps (level 10) first" | Voice Apps is missing, or too old. Nothing was changed | [Upgrade Voice Apps](https://github.com/darkponay/voice-apps/blob/main/docs/setup.md#upgrade), then install PRC again |
 | "PRC is installed for ... (web.admin_base_url in ...), not ...: to move it, edit web.admin_base_url there first" | The installer was run by hand with another `--host` | Leave `--host` out. To change the name: [Configuration file](reference.md#configuration-file) |
 | An error of `pip` | The server cannot download the Python libraries from PyPI | Let it reach `pypi.org` and `files.pythonhosted.org`, port 443, then install again |
 | "PRC did not start (above: its last log lines; systemctl status voice-prc)" | The service stops by itself. The lines above this message say why | [The service does not start](#the-service-does-not-start) |
@@ -253,10 +266,8 @@ remote control account, and what fails. The same failure is written once, then o
 | Line | Meaning |
 |---|---|
 | `phones: 120 desk phone(s) in CUCM, 118 controlled by the remote control account voice-prc-remote (application)` | CUCM was read, and something changed since the last time |
-| `phones refresh failed: ...`, `registrations refresh failed: ...` | a read of CUCM failed. PRC tries again every 30 seconds |
-| `phones refresh waiting: ...` | nothing is read in CUCM until its settings are complete: the line says what is missing |
-| `phones refresh paused: ...` | CUCM refuses the password of its account: [what to do](#cucm-refuses-the-password) |
-| `registrations: node(s) did not answer: ...` | a CUCM node did not say which phones it has. Their last known addresses are used for 15 minutes |
+| `phones: not read in CUCM: ...`, `addresses: not read in CUCM: ...` | Voice Apps cannot read the phones, or where they are registered, and why: [what to do](#the-phones). PRC goes on with the last ones, 15 minutes for the addresses |
+| `phones: read in CUCM again`, `addresses: read in CUCM again` | it works again |
 | `remote control: SEP00AA00000001 refused the account voice-prc-remote (...)` | a phone refused the account: [what to do](#a-refused-password) |
 | `remote control is off: ...` | no phone can be controlled, and why |
 | `remote control: bjones sent Key:Soft1 to SEP00AA00000001: not done: ...` | a key was asked, but not pressed, and why |

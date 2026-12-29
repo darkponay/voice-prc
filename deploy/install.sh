@@ -5,7 +5,7 @@
 #
 #   bash deploy/install.sh [--dry-run] [--host svc.example.net] [--repo URL]
 #
-# voice-apps comes first, at level 8 or later (its docs/setup.md, "Install"): it installs every
+# voice-apps comes first, at level 10 or later (its docs/setup.md, "Install"): it installs every
 # Debian package PRC needs (Python, git, Apache...), Apache's modules, the host's two sites, CUCM's
 # images, and the host's login page, https://<host>/, which every application shares. This script checks it
 # (voice-apps-update --require) and installs no package itself, then adds only PRC's own pieces: its
@@ -42,11 +42,13 @@ CONFIG=$ETC/config.toml
 UNIT=/etc/systemd/system/voice-prc.service
 APACHE=/etc/apache2
 # voice-apps, the host's foundation, and the level of it PRC relies on (voice-apps'
-# docs/developers/contract.md, "Levels"): level 8, the pages' kit (its library draws PRC's pages, with
-# the images of CUCM they use), the shared login (level 6), PRC's preset (which lets it have the CUCM
-# account's password) and the Debian packages git, ca-certificates, curl and sudo (level 3).
+# docs/developers/contract.md, "Levels"): level 10 (voice-apps 1.4.1), CUCM's phones, read once for every
+# application, with the name of the CUCM they are of (PRC compares it before it sends anything to a phone),
+# the pages' kit (level 8: its library draws PRC's pages, with the images of CUCM they use), the shared
+# login (level 6), PRC's preset (which lets it have the CUCM account's password) and the Debian packages
+# git, ca-certificates, curl and sudo (level 3).
 VOICE_APPS=/usr/local/sbin/voice-apps-update
-VOICE_APPS_LEVEL=8
+VOICE_APPS_LEVEL=10
 VOICE_APPS_CLIENT=/opt/voice-apps/src/client   # the library, installed in PRC's own environment
 APPS=/etc/voice-apps.d
 PRODUCT=$APPS/voice-prc.toml             # PRC's product file: the shared login and its menu

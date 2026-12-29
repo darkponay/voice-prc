@@ -86,8 +86,8 @@ def test_only_an_ip_address_is_ever_called():
 
 @pytest.mark.parametrize("status, error, text", [
     (401, PhoneRefused, "refused the remote control account (HTTP 401)"),
-    (403, PhoneFailed, "is Web Access enabled on it in CUCM?"),
-    (404, PhoneFailed, "is Web Access enabled on it in CUCM?"),
+    (403, PhoneFailed, "check that Web Access is enabled on it in CUCM"),
+    (404, PhoneFailed, "check that Web Access is enabled on it in CUCM"),
     (500, PhoneFailed, "HTTP 500"),
     (302, PhoneFailed, "HTTP 302"),  # never followed
 ])

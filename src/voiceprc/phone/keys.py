@@ -10,8 +10,7 @@ CiscoIPPhoneResponse says "URI not found"), and the page shows that answer; but 
 a known key that this model lacks, or a softkey not shown at that moment, is dropped without a
 word: the screen read right after the key is the only proof. The fixed Transfer, Conference and
 Hold keys are "Key:FixedFeature1" to "3" on the 8800, 8900, 9900 and 9800 phones (call_keys()
-picks them by the phone's model). The groups follow the phones' own layout (the Remote Control
-page, web/templates/phone.html).
+picks them by the phone's model). The groups are the rows of keys of the Remote Control page (web/phones.py).
 """
 
 from __future__ import annotations
@@ -27,7 +26,6 @@ MAX_DIGITS = 32
 class Key:
     name: str  # as the URI names it: "Soft1" -> "Key:Soft1"
     label: str  # as the page shows it
-    title: str = ""  # the button's tooltip, when the label is a symbol
 
     @property
     def uri(self) -> str:
@@ -40,12 +38,12 @@ def _keys(*keys: Key) -> tuple[Key, ...]:
 
 SOFTKEYS = _keys(*(Key(f"Soft{n}", f"Softkey {n}") for n in range(1, 6)))
 NAVIGATION = _keys(
-    Key("NavUp", "▲", "Navigation Up"),
-    Key("NavLeft", "◀", "Navigation Left"),
-    Key("NavSelect", "Select", "Navigation Select"),
-    Key("NavRight", "▶", "Navigation Right"),
-    Key("NavDwn", "▼", "Navigation Down"),
-    Key("NavBack", "Back", "Back (not on every model)"),
+    Key("NavUp", "Up"),
+    Key("NavLeft", "Left"),
+    Key("NavSelect", "Select"),
+    Key("NavRight", "Right"),
+    Key("NavDwn", "Down"),
+    Key("NavBack", "Back"),  # not on every model
 )
 KEYPAD = _keys(
     *(Key(f"KeyPad{n}", str(n)) for n in (1, 2, 3, 4, 5, 6, 7, 8, 9)),
@@ -58,21 +56,21 @@ FEATURES = _keys(
     Key("Directories", "Directories"),
     Key("Services", "Services"),
     Key("Settings", "Settings"),
-    Key("Info", "Info", "Help (i or ?)"),
-    Key("Applications", "Applications", "Applications (not on every model)"),
-    Key("Contacts", "Contacts", "Contacts (not on every model)"),
+    Key("Info", "Info"),  # the key i or ?
+    Key("Applications", "Applications"),  # not on every model, nor Contacts
+    Key("Contacts", "Contacts"),
 )
 # The fixed call keys: Key:FixedFeature1 to 3 on the 8800, 8900, 9900 and 9800 phones (Transfer,
 # Conference, Hold); Key:Hold elsewhere (Transfer and Conference are then softkeys).
 FIXED_CALL = _keys(
-    Key("FixedFeature1", "Transfer", "Transfer, the fixed key (Key:FixedFeature1)"),
-    Key("FixedFeature2", "Conference", "Conference, the fixed key (Key:FixedFeature2)"),
-    Key("FixedFeature3", "Hold", "Hold, the fixed key (Key:FixedFeature3)"),
-    Key("Release", "Release", "Release, the red key that ends a call (not on every model)"),
+    Key("FixedFeature1", "Transfer"),
+    Key("FixedFeature2", "Conference"),
+    Key("FixedFeature3", "Hold"),
+    Key("Release", "Release"),  # the red key that ends a call: not on every model
 )
 OTHER_CALL = _keys(
-    Key("Hold", "Hold", "Hold (Key:Hold; Transfer and Conference are softkeys on this model)"),
-    Key("Release", "Release", "Release, the red key that ends a call (not on every model)"),
+    Key("Hold", "Hold"),
+    Key("Release", "Release"),
 )
 CALL = FIXED_CALL + OTHER_CALL[:1]  # every call key a page may offer (KEYS)
 FIXED_MODELS = re.compile(r"\b(?:88|89|98|99)\d\d\b")  # "Cisco 8845", "Cisco 9971", "Cisco 9861"
@@ -80,8 +78,8 @@ AUDIO = _keys(
     Key("Headset", "Headset"),
     Key("Speaker", "Speaker"),
     Key("Mute", "Mute"),
-    Key("VolDwn", "Volume −", "Volume Down"),
-    Key("VolUp", "Volume +", "Volume Up"),
+    Key("VolDwn", "Volume Down"),
+    Key("VolUp", "Volume Up"),
 )
 LINES = _keys(*(Key(f"Line{n}", f"Line {n}") for n in range(1, MAX_LINES + 1)))
 
@@ -105,7 +103,7 @@ def key_uri(name: str) -> str | None:
 
 
 def dial_uri(number: str) -> str | None:
-    """The URI that dials `number` (spaces, dots, dashes and brackets dropped, as typed from a
+    """The URI that dials `number` (spaces, dots, dashes, slashes and brackets dropped, as typed from a
     directory); None if it is not a number a phone can dial."""
     digits = re.sub(r"[\s.\-()/]", "", number or "")
     if not DIAL_RE.fullmatch(digits):

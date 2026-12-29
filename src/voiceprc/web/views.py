@@ -4,7 +4,7 @@
     GET  /ui/about                the page after the login (Help > About, and the header)
     GET  /ui/settings/remote, ... System > Remote Control Settings (web/settings.py)
     GET  /ui/phones, ...          Device > Phone: the phones, and each one's Remote Control page (web/phones.py)
-    GET  /ui/static/voice-prc.css the look of a phone's screen and keys, which no other application has
+    GET  /ui/static/voice-prc.css where a phone's screen and its keys are, which no other application has
     GET  /ui/static/remote.js     the live view of a phone's screen (its Remote Control page only)
 
 The login is the host's, one for all its applications: voice-apps' service checks the passwords with CUCM, knows who is an
@@ -30,6 +30,7 @@ import importlib.metadata
 import platform
 import socket
 import time
+from collections.abc import Iterable
 from datetime import datetime
 from importlib import resources
 from typing import TYPE_CHECKING, Any
@@ -46,7 +47,7 @@ from starlette.routing import Route
 import voiceprc
 from voiceprc.net import parse_ip
 from voiceprc.web import settings
-from voiceprc.web.phones import PHONES_PATH, REMOTE_SCRIPT, PhonePages
+from voiceprc.web.phones import NUMBER, PHONES_PATH, REMOTE_SCRIPT, REMOTE_TOPIC, PhonePages
 from voiceprc.web.settings import SETTINGS_PATH, SettingsPages
 
 if TYPE_CHECKING:
@@ -144,7 +145,16 @@ class AdminViews(SettingsPages, PhonePages, PageKit, CommonPages):
 
     def help_context(self, topic: str) -> dict[str, Any]:
         """The fields hold their own descriptions."""
-        return {"fields": settings.FIELDS}
+        return {"fields": [NUMBER] if topic == REMOTE_TOPIC else settings.FIELDS}
+
+    def page(self, template: str, session: Session | None, status: int = 200, *, messages: Iterable[tuple[str, Any]] = (),
+             notices: Iterable[tuple[str, str]] | None = None, **more: Any) -> Response:
+        """The kit's page. What lasts may also be why something was refused: it is then said once, as that error."""
+        messages = list(messages)
+        if notices is None and session is not None:
+            told = [text for _, text in (*session.flash, *messages)]
+            notices = [notice for notice in self.notices(session) if notice[1] not in told]
+        return super().page(template, session, status, messages=messages, notices=notices, **more)
 
     def _cucm_notice(self) -> str | None:
         """While PRC cannot ask CUCM itself: why, and until when (voice-apps gives no way in, or CUCM refuses

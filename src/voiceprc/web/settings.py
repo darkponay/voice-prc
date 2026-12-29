@@ -62,7 +62,6 @@ assert sorted(DEFAULTS) == sorted(config_mod.PAGE_SETTINGS), "the page has every
 
 # The account has no suggested value: Set to Default leaves it as it is.
 ACCOUNT = Field(USER, "Remote Control Account", size=30, longest=MAX_NAME,
-                note="Use an account with no roles: the phones receive its password in clear.",
                 error="Type the user ID of a CUCM user, without quotation marks, slashes, “:” or control characters.",
                 help="The user ID of that account. Empty: remote control is off (the phones are still listed).")
 PASSWORD = Field("password", "Remote Control Account Password", "password", size=30, longest=200,
@@ -75,6 +74,7 @@ LIVE = Field(LIVE_SECONDS, "Live View Refresh", "int", required=True, size=6, lo
 FIELDS = (ACCOUNT, PASSWORD, LIVE)
 
 # What the page says.
+NO_ROLES = "Use a remote control account with no roles: the phones receive its password in clear."  # at the bottom
 SAVE_FAILED = "Update failed."  # CUCM's, before the reason
 NOT_WRITTEN = "The database could not be written."
 NOT_APPLIED = ("Saved, but PRC could not take these settings at once ({reason}): restart its service (systemctl "
@@ -82,13 +82,14 @@ NOT_APPLIED = ("Saved, but PRC could not take these settings at once ({reason}):
 NO_PASSWORD_YET = "No password is set."
 PASSWORD_AGAIN = ("For another remote control account, type its password: PRC never sends a saved password for "
                   "another account.")
-PASSWORD_NEEDED = "No password is set for the remote control account: type it."
+PASSWORD_NEEDED = texts.required(PASSWORD.label)
 PASSWORD_UNUSABLE = "This password contains characters that CUCM does not accept (or it is too long)."
 CHECK_BUSY = "A check with this account is already in progress. Try again in a few seconds."
 CHECK_SLOW = "CUCM is not answering yet: the test goes on. Try again in a moment."
-NO_REMOTE_ACCOUNT = "Type the remote control account first: the password is its own."
-SAME_ACCOUNT = ("The remote control account cannot be the CUCM account of this server's applications (Voice Apps "
-                "Administration): the phones receive its password in clear. Use an account with no roles.")
+NO_REMOTE_ACCOUNT = texts.required(ACCOUNT.label)
+SAME_ACCOUNT = texts.not_valid(
+    ACCOUNT.label, "It cannot be the CUCM account of this server's applications (Voice Apps Administration): the phones receive "
+                   "its password in clear. Use an account with no roles.")
 REMOTE_READ_FAILED = "PRC could not read the account {user} in CUCM. {reason}"
 REMOTE_OK = ("CUCM accepts the remote control account {user} and its password for {device}, as the phones will check "
              "it: the account controls {count}.")
@@ -193,7 +194,7 @@ class SettingsPages:
                        note=texts.NOT_KEPT if typed else "" if when else NO_PASSWORD_YET)
         return self.page(
             "voiceapps/form.html", session, status, title=TITLE, topic="remote-settings", related=[("phones", "Phones")],
-            buttons=[SAVE, SET_TO_DEFAULT, TEST_ACCOUNT],
+            buttons=[SAVE, SET_TO_DEFAULT, TEST_ACCOUNT], notes=[NO_ROLES],
             messages=[*messages, *([("warning", saved.problem)] if saved.problem else [])],
             groups=[Group("Remote Control Account Information", [row(ACCOUNT), password]),
                     Group("Live View Information", [row(LIVE)], parameters=True),

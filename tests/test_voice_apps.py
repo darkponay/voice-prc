@@ -615,14 +615,23 @@ def test_the_page_of_a_phone_has_only_classes_with_a_rule_and_the_sheet_only_cla
     kit = "".join(path.read_text(encoding="utf-8") for path in Path(pages.__file__).parent.glob("static/*.css"))
     own = re.sub(r"/\*.*?\*/", "", (WEB / "static" / "voice-prc.css").read_text(encoding="utf-8"), flags=re.S)
     page = (WEB / "templates" / "phone.html").read_text(encoding="utf-8")
-    places = re.search(r"for place in \((.*?)\)", page).group(1)  # the arrows' classes: "nav-" ~ place
-    page += " ".join(f"nav-{place}" for place in re.findall(r"[a-z]+", places))
+    page += (WEB / "phones.py").read_text(encoding="utf-8")  # how each row of keys is placed (_key_rows)
     script = (WEB / "static" / "remote.js").read_text(encoding="utf-8")
     known = set(re.findall(r"\.([A-Za-z][\w-]*)", re.sub(r"\{[^}]*\}", " ", kit + own)))
     used = {name for names in re.findall(r'class="([^"{}]*)', page) for name in names.split()}
     assert used and used <= known, sorted(used - known)
     selectors = set(re.findall(r"\.([A-Za-z][\w-]*)", re.sub(r"\{[^}]*\}", " ", own)))
+    selectors -= {"cuesButton", "scripts"}  # the kit's: its button, and its script's word on the page
+    # No other name is one of the kit's: the sheet is on every page, and would change the kit's own parts there.
+    folder = Path(pages.__file__).parent
+    parts = "".join(path.read_text(encoding="utf-8") for path in (*folder.glob("static/*.js"), *folder.rglob("*.html")))
+    theirs = set(re.findall(r"\.([A-Za-z][\w-]*)", re.sub(r"\{[^}]*\}", " ", kit)))
+    theirs |= {name for names in re.findall(r'class="([^"]*)"', parts) for name in re.findall(r"[A-Za-z][\w-]*", names)}
+    theirs |= set(re.findall(r'classList\.\w+\("([\w-]+)"', parts))
+    assert "keys" in theirs and selectors & theirs == set()
     assert [name for name in sorted(selectors) if not re.search(rf"\b{re.escape(name)}\b", page + script)] == []
+    # Of a look, nothing: no color, no border, no font. All of that is the kit's.
+    assert not re.search(r"#[0-9a-f]{3,6}\b(?=[^{]*\})|\b(?:rgb|color|background|border|font|box-shadow)\b", own)
 
 
 @needs_bash

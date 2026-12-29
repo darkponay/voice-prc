@@ -21,7 +21,7 @@ in their place.
    `https://github.com/darkponay/voice-prc`
 
 3. The page says what it found. Click **Install**, and wait for "Installation Status" to say "Installation successful:
-   Phone Remote Control 0.4.0 is installed and running." (with the version you install). You may leave the page
+   Phone Remote Control 0.4.1 is installed and running." (with the version you install). You may leave the page
    meanwhile: the installation goes on.
 
 The first installation restarts Apache: every application of the server is unreachable for a few seconds.

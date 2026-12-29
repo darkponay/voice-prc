@@ -174,7 +174,7 @@ def test_a_refused_account_pauses_every_phone_then_one_request_tries_again(caplo
 
 def test_a_phone_error_is_not_a_refusal():
     remote, phones, _ = make()
-    phones.answer = PhoneFailed("the phone refuses screenshots (HTTP 403): is Web Access enabled on it in CUCM?")
+    phones.answer = PhoneFailed("the phone refuses screenshots (HTTP 403): check that Web Access is enabled on it in CUCM")
     for _ in range(3):
         with pytest.raises(RemoteError, match="Web Access"):
             asyncio.run(remote.screenshot(PHONE, IP))

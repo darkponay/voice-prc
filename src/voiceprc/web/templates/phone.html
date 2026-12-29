@@ -1,93 +1,45 @@
-{% extends "voiceapps/page.html" %}
-{#- Remote Control (Device > Phone > a phone): its screen as it was when the page loaded, and its keys (web/phones.py).
-    Without script, every key is a form button: the phone does it, and the page comes back with the new screen.
-    static/remote.js (allowed by the CSP at its exact address) sends the same forms without loading the page, and offers the
-    live view. `controllable`: a request may go to the phone; else the Status box says why not, and there is no key.
-    The two forms have no single-use token: pressing the same key twice is two presses. -#}
+{% extends "voiceapps/form.html" %}
+{#- Remote Control (Device > Phone > a phone): web/phones.py. The kit draws the page: its form ("Dial"), its buttons, what is
+    known of the phone, and each key, a button of the form "keyform". Here is only what no kit can know: the phone's screen
+    beside its keys. `key_rows`: (name, how the keys are placed in voice-prc.css, their Buttons). `controllable`: a request
+    may go to the phone; else the Status box says why not, and neither the screen, the keys nor "Dial" are here. `trouble`:
+    the lines of the Status box that say why there is no screen.
+    Without a script, a key posts its form, and the page comes back with the new screen. static/remote.js sends the same forms
+    without loading the page, and offers the live view. -#}
 {% import "voiceapps/fields.html" as kit with context %}
 {% import "voiceapps/buttons.html" as kit_buttons with context %}
-{% macro keybutton(key, place="") -%}
-<button type="submit" name="key" value="{{ key.name }}" class="key{{ place }}"{% if key.title %} title="{{ key.title }}" aria-label="{{ key.title }}"{% endif %}>{{ key.label }}</button>
-{%- endmacro %}
-{% macro keyrow(name, keys) %}
-    <div class="keyrow" role="group" aria-label="{{ name }}">
-      {%- for key in keys %}{{ keybutton(key) }}{% endfor %}
-    </div>
-{%- endmacro %}
 {% block head %}
 {%- if controllable %}
 <script src="{{ remote_js }}" defer></script>
 {%- endif %}
 {%- endblock %}
-{% block toolbar %}
-<div class="toolbar">
-  {%- for b in buttons %}
-  {{ kit_buttons.draw(b, "toolbarLink", icon=true) }}
-  {%- endfor %}
-  {%- if controllable %}
-  {#- The live view needs the script: hidden until static/remote.js shows it. #}
-  <button type="button" id="liveview" class="toolbarLink" data-do="live-view" hidden><span class="toolbarIcon ci-start"></span><span id="liveview-text">Start Live View</span></button>
-  {%- endif %}
-</div>
-{%- endblock %}
-{% block content %}
-<div class="remote" id="remote" data-screen="{{ base }}{{ path }}/screen" data-csrf="{{ session.csrf }}"
-     data-seconds="{{ live_seconds }}" data-login="{{ login_url }}">
-<fieldset>
-  <legend role="heading" aria-level="3">Phone Screen</legend>
-  <div class="screen-frame">
-    <img id="screen" alt="The screen of {{ phone.name }}"{% if image %} src="{{ image }}" width="{{ picture.width }}" height="{{ picture.height }}"{% else %} hidden{% endif %}>
-    {%- if not image %}
-    <div class="noscreen" id="noscreen">No screen to show.</div>
-    {%- endif %}
-  </div>
-  <p id="screen-at">{% if image %}Taken at {{ taken_at }}{% if picture.source != "PNG" %} (sent as {{ picture.source }}){% endif %}.{% endif %}</p>
-  <p class="screen-error" id="screen-error" role="status" hidden></p>
-</fieldset>
+{% block groups %}
+{{- kit.draw_group(groups[0]) }}
 {%- if controllable %}
-<div>
+<form method="post" action="{{ base }}{{ path }}/key" id="keyform">{{ kit_buttons.tokens() }}
+</form>
 <fieldset>
-  <legend role="heading" aria-level="3">Keys</legend>
-  <form method="post" action="{{ base }}{{ path }}/key" id="keyform" class="phone-keys">
-    <input type="hidden" name="csrf" value="{{ session.csrf }}">
-    {{- keyrow("Softkeys", softkeys) }}
-    <div class="keyblock">
-      <div class="navpad" role="group" aria-label="Navigation">
-        {%- for place in ("up", "left", "select", "right", "down", "back") %}
-        {{ keybutton(navigation_keys[loop.index0], " nav-" ~ place) }}
-        {%- endfor %}
-      </div>
-      <div class="keypad" role="group" aria-label="Keypad">
-        {%- for key in keypad %}{{ keybutton(key) }}{% endfor %}
-      </div>
-      {%- if line_keys %}
-      <div class="lines" role="group" aria-label="Lines">
-        {%- for line, key in line_keys %}
-        <button type="submit" name="key" value="{{ key.name }}" class="key" title="{{ key.label }}: {{ line.dn }}{% if line.partition %} in {{ line.partition }}{% endif %}"><span class="ci-line"></span> {{ line.shown }}</button>
-        {%- endfor %}
-      </div>
-      {%- endif %}
+  <legend role="heading" aria-level="3">Phone Screen and Keys</legend>
+  <div class="remote" id="remote" data-screen="{{ base }}{{ path }}/screen" data-csrf="{{ session.csrf }}" data-seconds="{{ live_seconds }}"
+       data-said='{{ {"done": messages|reject("in", trouble)|list, "trouble": trouble, "notices": notices}|tojson }}'>
+    <div>
+      <img id="screen" alt="The screen of {{ phone.name }}"{% if image %} src="{{ image }}" width="{{ picture.width }}" height="{{ picture.height }}"{% else %} hidden{% endif %}>
+      <p id="screen-at">{% if image %}Taken at {{ taken_at }}.{% else %}No screen to show.{% endif %}</p>
     </div>
-    {{- keyrow("Features", features) }}
-    {{- keyrow("Call", call_keys) }}
-    {{- keyrow("Audio", audio) }}
-  </form>
-  <p>A call answered, made or ended here is a real call.</p>
-</fieldset>
-<fieldset>
-  <legend role="heading" aria-level="3">Dial</legend>
-  <form method="post" action="{{ base }}{{ path }}/dial" id="dialform">
-    <input type="hidden" name="csrf" value="{{ session.csrf }}">
     <table class="content-form" role="presentation">
+      {%- for name, look, keys in key_rows %}
       <tr>
-        <td><label for="number">Number</label></td>
-        <td><input id="number" name="number" type="text" inputmode="tel" maxlength="64" size="20" autocomplete="off"> <button type="submit" class="content-form-button">Dial</button></td>
+        <td>{{ name }}</td>
+        <td><div class="{{ look }}" role="group" aria-label="{{ name }}">
+          {%- for key in keys %}
+          {{ kit_buttons.draw(key) }}
+          {%- endfor %}
+        </div></td>
       </tr>
+      {%- endfor %}
     </table>
-  </form>
+  </div>
 </fieldset>
-</div>
 {%- endif %}
-</div>
-{{ kit.draw_groups(groups) }}
-{% endblock %}
+{{- kit.draw_groups(groups[1:]) }}
+{%- endblock %}

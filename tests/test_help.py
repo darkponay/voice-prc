@@ -171,6 +171,9 @@ def test_the_help_describes_each_field_of_the_settings(web):  # noqa: F811
         row = help_page.first("tr", id=f.name)
         assert row is not None and row.text.startswith(f"{f.label}:"), f.key
     assert "Default: 3 Minimum: 2 Maximum: 60 Unit: seconds" in help_page.first("tr", id=settings.LIVE.name).text
+    assert [row.attrs["id"] for row in help_page.all("tr", id=True)] == [f.name for f in settings.FIELDS]
+    number = show(client, "/help/remote-control").root.all("tr", id=True)
+    assert [row.attrs["id"] for row in number] == ["number"]
     link = show(client, "/settings/remote").link("Live View Refresh")
     assert link == f"{BASE}/help/remote-settings#{settings.LIVE.name}"
 

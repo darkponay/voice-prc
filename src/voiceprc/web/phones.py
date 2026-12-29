@@ -5,25 +5,28 @@
     GET  /ui/phones/<name>             “Remote Control”: its screen (taken when the page loads) and
                                        its keys
     GET  /ui/phones/<name>/screen      the live view (static/remote.js): {"image": a PNG as a data: URI,
-                                       ...}; not a use of the session
+                                       "status": the lines of the Status box...}; not a use of the session
     POST /ui/phones/<name>/key         press one key (phone/keys.py: KEYS)
     POST /ui/phones/<name>/dial        dial a number
     GET  /ui/static/remote.js          the live view's script
+
+Voice Apps' kit draws the pages from what is described here; templates/phone.html adds the only part that it cannot know,
+the phone's screen beside its keys.
 
 Every page works without the script: the screen is in the page (a data: URI, which the CSP's
 img-src allows), each key is a form button, and a key sent goes back to the page, which shows the
 screen as the phone redrew it. The script only saves the page load: it sends the same forms with
 fetch() and reads the screen again (at once after a key, every phones.live_view_seconds while
-“Start Live View” is on and the tab is visible).
+“Start Live View” is on and the tab is visible). What happened is said in the Status box, with or without the script.
 
 A request reaches a phone only if: the phone is a desk phone of CUCM, the remote control account controls it, and CUCM
 said, 15 minutes ago at most, that it is registered, with an IP address (the address is never taken from the request).
 Voice Apps reads all this in CUCM; PRC asks for what a page needs, just before (server.State.look_up). See remote.py for
 the remote control account's password and what happens when a phone refuses it.
 
-The key and dial forms check the session's CSRF token and the Origin, as every form, but not a
-single-use form token: pressing the same key twice is two presses. The live view's GET checks the
-token in its header. Each key and number sent is logged with the admin's user ID (remote.py).
+The key and dial forms are checked as every form (PageKit.read_form), but a key does not use up the page's token: pressing
+the same key twice is two presses. The live view's GET checks the session's token in its header. Each key and number sent
+is logged with the admin's user ID (remote.py).
 """
 
 from __future__ import annotations
@@ -34,16 +37,17 @@ import dataclasses
 import hashlib
 import logging
 import time
+from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from importlib import resources
 from typing import TYPE_CHECKING, Any
 from urllib.parse import quote
 
-from voiceapps_client import texts
-from voiceapps_client.forms import Cell, Fact, Group
+from voiceapps_client import forms, texts
+from voiceapps_client.forms import Cell, Fact, Field, Group, Row
 from voiceapps_client.lists import Column, ListRow, listing
-from voiceapps_client.pages import VIOLATION, Button
+from voiceapps_client.pages import Button
 from voiceapps_client.web import CSRF_HEADER, SMALL_BODY
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
@@ -68,8 +72,14 @@ ADDRESSES_NOT_READ = ("CUCM does not say now where all the phones are registered
 SCREEN_WAIT_SECONDS = 15  # the page waits this long for the phone's screen (an older phone takes a few seconds)
 LOOK_UP_SECONDS = 8  # and this long for CUCM's phones, when what is known of them is not young enough
 JSON_ACCEPT = "application/json"  # remote.js's requests ask for JSON; a plain form gets a redirect
-NUMBER_MAX = 64
+BACK = ("phones", "Back To Find/List")
 
+NUMBER = Field("number", "Number", required=True, longest=64, error="1 to 32 digits: 0 to 9, * and #, a + in front.",
+               help="The number that the phone dials on its primary line, as if typed on its keypad: 1 to 32 digits, * and #, "
+                    "a + in front (Cisco's notes do not list the + for Dial:, so a model may refuse it). Spaces, dots, dashes, "
+                    "slashes and brackets are dropped.")
+
+TITLE, REMOTE_TOPIC = "Remote Control", "remote-control"
 COLUMNS = (
     Column("name", "Device Name(Line)"),
     Column("description", "Description"),
@@ -90,8 +100,6 @@ READ_ON = "Phones read in CUCM on {when}"
 NOT_REGISTERED_YET = "Where the phones are registered has not been read yet: refresh the page in a moment."
 NO_PHONE = "No desk phone in CUCM."
 NO_PHONE_YET = "No phone read yet."
-NOT_IN_CUCM = "This phone is not in CUCM (or no longer is)."
-GONE = "This phone is not in CUCM (or no longer is), as PRC last read it."
 NOT_CONTROLLED = ("The remote control account {user} does not control {name}: in Cisco Unified CM Administration, add "
                   "{name} to its Controlled Devices (see the documentation, “CUCM setup”), then refresh this page: a change "
                   "shows after a minute at most.")
@@ -105,8 +113,8 @@ REGISTRATIONS_STOPPED = "PRC does not know where {name} is registered: nothing i
 NO_IP = "{name} is registered, but CUCM gives no IP address for it."
 SCREEN_SLOW = "{name} has not sent its screen yet: refresh the page in a moment."
 UNKNOWN_KEY = "This key does not exist."
-BAD_NUMBER = "Type a number of 1 to 32 digits (0-9, * and #, a + in front)."
 SENT = "{what} sent to {name}."
+REAL_CALL = "A call answered, made or ended here is a real call."
 
 
 @dataclass(frozen=True)
@@ -135,6 +143,11 @@ def _lines(cells: list[Cell]) -> Any:
 def _sentence(text: str) -> str:
     """A reason of Voice Apps ("reading the phones in CUCM: HTTP 403"), as a sentence."""
     return text[:1].upper() + text[1:] + ("" if text.endswith((".", "!", "?")) else ".")
+
+
+def _why_not(f: Field, value: str) -> str | None:
+    """Why this number cannot be dialed, or None."""
+    return None if phone_keys.dial_uri(value) else f.error
 
 
 def _data_uri(png: bytes) -> str:
@@ -308,52 +321,85 @@ class PhonePages:
         why = self.state.trouble.get("phones")
         return f"{text} {PHONES_NOT_READ.format(why=_sentence(why))}" if why else text
 
-    def _no_phone(self, session: Session, *, wants_json: bool = False) -> Response:
+    def _json(self, session: Session | None, lines: list[tuple[str, str]], status: int = 200, **more: Any) -> Response:
+        """An answer to remote.js. `lines`: what a key or a number did, or why there is no screen; it writes them in the
+        Status box, with what every page says while it lasts."""
+        if session is not None:
+            more["notices"] = self.notices(session)
+        return JSONResponse({"status": lines, **more}, status_code=status, headers=self._headers)
+
+    def _no_phone(self, session: Session, name: str, *, wants_json: bool = False) -> Response:
         """_target found none: 404, unless the phones were not read yet (after a start, or with another CUCM)."""
-        unread = self.state.inventory is None
-        if wants_json:
-            why = self._cucm_notice() or _sentence(self.state.trouble.get("phones") or NOT_READ)
-            text = why if unread else self._and_why(NOT_IN_CUCM)
-            return JSONResponse({"ok": False, "error": text, "text": text}, status_code=503 if unread else 404,
-                                headers=self._headers)
-        if unread:
+        why = self.state.trouble.get("phones")
+        if self.state.inventory is None:
+            if wants_json:
+                return self._json(session, [("error", self._cucm_notice() or _sentence(why or NOT_READ))], 503)
             return self._redirect(PHONES_PATH)  # the list says why
-        return self.missing(session, title="Remote Control", key="", related=[("phones", "Back To Find/List")],
-                            topic="phones", text=self._and_why(GONE))
+        lines = [("error", texts.gone(texts.clean_text(name)))]
+        if why:  # a new phone, perhaps
+            lines.append(("error", PHONES_NOT_READ.format(why=_sentence(why))))
+        if wants_json:
+            return self._json(session, lines, 404)
+        return self.page("voiceapps/form.html", session, 404, title=TITLE, topic=REMOTE_TOPIC, related=[BACK],
+                         messages=lines)
 
     async def phone_page(self, request: Request) -> Response:
         """“Remote Control”: the phone's facts, its screen as it is now and its keys."""
         session, refused = await self._guard(request, post=False)
         if refused is not None:
             return refused
-        target = await self._target(session, request.path_params["name"])
+        name = request.path_params["name"]
+        target = await self._target(session, name)
         if target is None:
-            return self._no_phone(session)
+            return self._no_phone(session, name)
+        return await self._remote_control(session, target)
+
+    async def _remote_control(self, session: Session, target: Target, typed: forms.Typed | None = None) -> Response:
+        """The page. `typed`: a number that cannot be dialed: it is shown again, with what is wrong."""
         screen, problem = await self._screen(session, target)
         phone, path = target.phone, f"{PHONES_PATH}/{target.phone.name}"
-        line_keys = [(line, phone_keys.KEYS.get(f"Line{line.index}")) for line in phone.lines]
+        controllable = target.ip is not None
+        wrong = typed.errors.get(NUMBER.key, "") if typed is not None else ""
+        trouble = [("error", problem)] if problem else []  # why there is no screen
+        buttons, groups = [Button("Refresh", "refresh", to=path)], [self._phone_facts(target)]
+        if controllable:
+            buttons.append(Button("Start Live View", "start", to=path, do="live-view"))  # remote.js; without it: hidden
+            number = typed.texts.get(NUMBER.key, "") if typed is not None else ""
+            groups.append(Group("Dial", [Row(NUMBER, number, wrong, button=Button("Dial", action="dial"))]))
         return self.page(
-            "phone.html", session, title="Remote Control", topic="remote-control",
-            related=[("phones", "Back To Find/List"), ("settings_remote", "Remote Control Settings")],
-            buttons=[Button("Refresh", "refresh", to=path, bottom=False)],
-            messages=[("error", problem)] if problem else [],
-            groups=[self._phone_facts(target)],
+            "phone.html", session, 400 if wrong else 200, title=TITLE, topic=REMOTE_TOPIC,
+            related=[BACK, ("settings_remote", "Remote Control Settings")], buttons=buttons, groups=groups,
+            messages=[*([("error", wrong)] if wrong else []), *trouble],
+            notes=[REAL_CALL] if controllable else [],
+            save=f"{path}/dial" if controllable else "",
             phone=phone,
             path=path,
-            controllable=target.ip is not None,
+            controllable=controllable,
+            trouble=trouble,
+            key_rows=self._key_rows(phone) if controllable else [],
             picture=screen.picture if screen is not None else None,
             image=_data_uri(screen.picture.png) if screen is not None else "",
             taken_at=self._time(screen.taken_at) if screen is not None else "",
-            softkeys=phone_keys.SOFTKEYS,
-            navigation_keys=phone_keys.NAVIGATION,
-            keypad=phone_keys.KEYPAD,
-            features=phone_keys.FEATURES,
-            call_keys=phone_keys.call_keys(phone.model),
-            audio=phone_keys.AUDIO,
-            line_keys=[(line, key) for line, key in line_keys if key is not None],
             live_seconds=self.state.cfg.phones.live_view_seconds,
             remote_js=f"{self.base}{REMOTE_SCRIPT}?v={self._remote_js_version}",
         )
+
+    @staticmethod
+    def _key_rows(phone: Phone) -> list[tuple[str, str, list[Button]]]:
+        """The keys: (their name, how voice-prc.css places them, the buttons of the form "keyform")."""
+        def buttons(keys: Iterable[phone_keys.Key]) -> list[Button]:
+            return [Button(key.label, action=key.name, form="keyform") for key in keys]
+
+        lines = [Button(f"{line.index}: {line.shown}", action=key.name, form="keyform")
+                 for line in phone.lines if (key := phone_keys.KEYS.get(f"Line{line.index}")) is not None]
+        rows = [("Softkeys", "keyrow", buttons(phone_keys.SOFTKEYS)),
+                ("Navigation", "navigation", buttons(phone_keys.NAVIGATION)),
+                ("Keypad", "keypad", buttons(phone_keys.KEYPAD)),
+                ("Lines", "keyrow", lines),
+                ("Features", "keyrow", buttons(phone_keys.FEATURES)),
+                ("Call", "keyrow", buttons(phone_keys.call_keys(phone.model))),
+                ("Audio", "keyrow", buttons(phone_keys.AUDIO))]
+        return [row for row in rows if row[2]]
 
     def _phone_facts(self, target: Target) -> Group:
         phone, reg, account = target.phone, target.registration, self.state.cfg.phones.control_user
@@ -365,18 +411,16 @@ class PhonePages:
             Fact("Description", phone.description),
             Fact("Device Type", phone.model),
             Fact("Device Pool", phone.pool),
-            Fact("Owner User ID", phone.owner or "none"),
-            Fact("Lines", lines.text, icon=lines.icon, more=lines.more) if lines else Fact("Lines", "none"),
+            Fact("Owner User ID", phone.owner or "None"),
+            Fact("Lines", lines.text, icon=lines.icon, more=lines.more) if lines else Fact("Lines", "None"),
             Fact("Status", _registration_text(reg)),
-            Fact("IP Address", ", ".join(reg.ips) if reg is not None and reg.ips else "none"),
-            Fact("Remote Control Account", f"{account} ({controls} {phone.name})" if account else "none"),
+            Fact("IP Address", ", ".join(reg.ips) if reg is not None and reg.ips else "None"),
+            Fact("Remote Control Account", f"{account} ({controls} {phone.name})" if account else "None"),
         ])
 
     async def phone_screen(self, request: Request) -> Response:
         """The live view: the screen as a data: URI, in JSON. The session is checked but not
         refreshed: watching a phone is not a use of the session (its inactivity box still opens)."""
-        if not self._https(request):
-            return self._refuse(403, "HTTPS only.")
         site = request.headers.get("sec-fetch-site")
         if site is not None and site != "same-origin":
             return self._refuse(403, "Refused (another site).")
@@ -384,18 +428,21 @@ class PhonePages:
         if refused is not None:
             return self._refused_json(request, refused)
         if not session.check_csrf(request.headers.get(CSRF_HEADER)):
-            return JSONResponse({"stale": True}, status_code=409, headers=self._headers)
-        target = await self._target(session, request.path_params["name"])
+            return self._stale()
+        name = request.path_params["name"]
+        target = await self._target(session, name)
         if target is None:
-            return self._no_phone(session, wants_json=True)
-        if target.ip is None:
-            return JSONResponse({"error": target.problem}, status_code=target.status, headers=self._headers)
+            return self._no_phone(session, name, wants_json=True)
         screen, problem = await self._screen(session, target)
         if screen is None:
-            return JSONResponse({"error": problem}, status_code=502, headers=self._headers)
+            return self._json(session, [("error", problem)], 502 if target.ip is not None else target.status)
         picture = screen.picture
-        return JSONResponse({"image": _data_uri(picture.png), "width": picture.width, "height": picture.height,
-                             "taken_at": self._time(screen.taken_at)}, headers=self._headers)
+        return self._json(session, [], image=_data_uri(picture.png), width=picture.width, height=picture.height,
+                          taken_at=self._time(screen.taken_at))
+
+    def _stale(self) -> Response:
+        """For remote.js: its page is an earlier session's, or too old. It loads the page again."""
+        return JSONResponse({"stale": True}, status_code=409, headers=self._headers)
 
     def _refused_json(self, request: Request, refused: Response) -> Response:
         """_guard's refusal, as remote.js reads it: 401 with where the page goes once the session ended, 503 with
@@ -403,34 +450,26 @@ class PhonePages:
         if refused.status_code == 303:
             return self._session_over(request, refused.headers["location"].removeprefix(self.site))
         if refused.status_code == 503:
-            text = bytes(refused.body).decode()
-            return JSONResponse({"ok": False, "error": text, "text": text}, status_code=503, headers=self._headers)
+            return self._json(None, [("error", bytes(refused.body).decode())], 503)
         return refused
 
     @staticmethod
     def _wants_json(request: Request) -> bool:
         return JSON_ACCEPT in (request.headers.get("accept") or "")
 
-    async def _send(self, request: Request, session: Session, uris: list[str], what: str) -> Response:
-        """A key or a number for the phone, from a form already checked (_key_form): the phone's checks,
-        then remote.py. JSON for remote.js, else back to the page with what happened."""
-        name = request.path_params["name"]
-        wants_json = self._wants_json(request)
-        target = await self._target(session, name)
-        if target is None:
-            return self._no_phone(session, wants_json=wants_json)
-        back = f"{PHONES_PATH}/{target.phone.name}"
-
+    async def _send(self, request: Request, session: Session, target: Target, uri: str, what: str) -> Response:
+        """A key or a number for the phone, from a form already checked: remote.py sends it. The lines of the Status box for
+        remote.js, else back to the page with what happened."""
         def answer(status: int, text: str, kind: str) -> Response:
-            if wants_json:
-                return JSONResponse({"ok": kind == "info", "text": text}, status_code=status, headers=self._headers)
+            if self._wants_json(request):
+                return self._json(session, [(kind, text)], status, ok=kind == "info")
             session.flash.append((kind, text))
-            return self._redirect(back)
+            return self._redirect(f"{PHONES_PATH}/{target.phone.name}")
 
         if target.ip is None:
             return answer(target.status, target.problem, "error")
         try:
-            results = await self.state.remote.execute(target.phone.name, target.ip, uris, who=session.userid)
+            results = await self.state.remote.execute(target.phone.name, target.ip, [uri], who=session.userid)
         except RemoteError as exc:
             return answer(exc.status, str(exc), "error")
         failed = not_done(results)
@@ -439,41 +478,51 @@ class PhonePages:
         await asyncio.sleep(SETTLE_SECONDS)  # the phone redraws its screen: the next screenshot shows it
         return answer(200, SENT.format(what=what, name=target.phone.name), "info")
 
-    async def _key_form(self, request: Request) -> tuple[Session | None, dict[str, str], Response | None]:
-        """The key or dial form, once checked as every form (the session, the Origin, its size, its CSRF token; not
-        single-use: a key may be pressed twice): (the session, its fields, None), or the response to send."""
+    async def _phone_form(self, request: Request, *, keep_token: bool) -> tuple[Session | None, Any, Response | None]:
+        """The key or dial form, once checked as every form: (the session, the form, None), or the response to send."""
         session, refused = await self._guard(request, post=True)
         if refused is not None:
-            return None, {}, self._refused_json(request, refused) if self._wants_json(request) else refused
-        length = request.headers.get("content-length")
-        if length is None or not length.isdigit() or int(length) > 4096:
-            return None, {}, self.refusal(request, 413)
-        form = await request.form(max_files=0, max_fields=4, max_part_size=256)
-        if not session.check_csrf(str(form.get("csrf") or "")):
-            if self._wants_json(request):  # as the live view
-                return None, {}, JSONResponse({"stale": True}, status_code=409, headers=self._headers)
-            return None, {}, self.refusal(request, 403, VIOLATION)
-        return session, {k: str(v) for k, v in form.items()}, None
+            return None, None, self._refused_json(request, refused) if self._wants_json(request) else refused
+        back = f"{PHONES_PATH}/{quote(request.path_params['name'], safe='')}"
+        form, refused = await self.read_form(request, session, back=back, max_fields=4, max_size=4096,
+                                             max_part_size=12 * NUMBER.longest,  # as sent: "€" is %E2%82%AC
+                                             keep_token=keep_token)
+        if refused is not None and self._wants_json(request) and refused.status_code in (303, 403):
+            if refused.status_code == 403:  # the page of an earlier session; else read_form said it
+                session.flash.append(("warning", texts.FORM_USED))
+            refused = self._stale()
+        return session, form, refused
 
     async def phone_key(self, request: Request) -> Response:
         """Press one key (KEYS) of the phone."""
-        session, form, refused = await self._key_form(request)
+        session, form, refused = await self._phone_form(request, keep_token=True)  # twice the same key: two presses
         if refused is not None:
             return refused
-        key = phone_keys.KEYS.get(form.get("key", ""))
+        key = phone_keys.KEYS.get(str(form.get("action") or ""))
         if key is None:
             return self.refusal(request, 400, UNKNOWN_KEY)
-        return await self._send(request, session, [key.uri], f"“{key.title or key.label}”")
+        name = request.path_params["name"]
+        target = await self._target(session, name)
+        if target is None:
+            return self._no_phone(session, name, wants_json=self._wants_json(request))
+        return await self._send(request, session, target, key.uri, f"“{key.label}”")
 
     async def phone_dial(self, request: Request) -> Response:
         """Dial a number on the phone (Dial:<number>: the phone goes off-hook on its first line)."""
-        session, form, refused = await self._key_form(request)
+        wants_json = self._wants_json(request)
+        session, form, refused = await self._phone_form(request, keep_token=wants_json)  # remote.js's page stays
         if refused is not None:
             return refused
-        uri = phone_keys.dial_uri(form.get("number", "")[:NUMBER_MAX])
-        if uri is None:
-            if self._wants_json(request):
-                return JSONResponse({"ok": False, "text": BAD_NUMBER}, status_code=400, headers=self._headers)
-            session.flash.append(("error", BAD_NUMBER))
-            return self._redirect(f"{PHONES_PATH}/{request.path_params['name']}")
-        return await self._send(request, session, [uri], f"Dial {uri.removeprefix('Dial:')}")
+        name = request.path_params["name"]
+        target = await self._target(session, name)
+        if target is None:
+            return self._no_phone(session, name, wants_json=wants_json)
+        typed = forms.read([NUMBER], form, check=_why_not)
+        if typed.absent:
+            return self.refusal(request, 400)
+        if typed.errors:
+            if wants_json:
+                return self._json(session, [("error", typed.errors[NUMBER.key])], 400, ok=False, refused=True)
+            return await self._remote_control(session, target, typed)
+        uri = phone_keys.dial_uri(typed.values[NUMBER.key])
+        return await self._send(request, session, target, uri, f"Dial {uri.removeprefix('Dial:')}")

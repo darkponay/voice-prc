@@ -12,7 +12,7 @@ from a web page: nobody walks to the phone.
 It is for the administrators of a Cisco Unified Communications Manager (CUCM) with Cisco desk phones. With it, they
 help a user, check a phone's settings, or try a feature on a phone that is far away.
 
-![Remote Control: the page of a Cisco 7965 during a call, with its screen on the left and its keys on the right](docs/images/phone.png)
+![Remote Control: the page of a Cisco 7965 during a call: what CUCM knows of it, its screen, its keys beside it, and a number to dial](docs/images/phone.png)
 
 The phone's screen in this picture is the one of Cisco's Phone Guide for the 7965G and 7945G, © Cisco Systems, Inc.
 
@@ -73,5 +73,5 @@ The pages have their own help: **Help > Contents**, and **Help > This Page**.
 
 ## Status
 
-> PRC 0.4.0. It needs Voice Apps 1.4.1 or later. Its screens and its keys were tested with simulated phones only:
+> PRC 0.4.1. It needs Voice Apps 1.4.1 or later. Its screens and its keys were tested with simulated phones only:
 > see [what was not tested](docs/develop.md#not-tested).

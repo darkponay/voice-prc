@@ -216,7 +216,8 @@ def test_a_fresh_install_from_the_installers_file_to_a_key_pressed_on_a_phone(tm
         token = re.search(r'name="csrf" value="([^"]+)"', client.get(f"/ui/phones/{PHONE}").text).group(1)
         screen = client.get(f"/ui/phones/{PHONE}/screen", headers={"X-CSRF-Token": token})
         assert screen.status_code == 200 and lab.asked[-1] == ("/CGI/Screenshot", CONTROL_USER)
-        pressed = client.post(f"/ui/phones/{PHONE}/key", data={"csrf": token, "key": "Soft1"}, headers=ORIGIN)
+        form = dict(read(client.get(f"/ui/phones/{PHONE}")).form("keyform")[2])
+        pressed = client.post(f"/ui/phones/{PHONE}/key", data={**form, "action": "Soft1"}, headers=ORIGIN)
         assert pressed.status_code == 303 and len(lab.keys) == 1 and "Key:Soft1" in lab.keys[0]
 
     served(monkeypatch, first_day)

@@ -53,10 +53,11 @@ The installer is nearly the same code in PDM, UMB, PRC, CLM and STM: a correctio
 | `store.py` | the database |
 | `inuse.py` | replaces a client without cutting the requests that use it |
 | `web/views.py` | the application's name, menus and table of contents of the online help, and the About page |
-| `web/phones.py`, `web/templates/phone.html` | the list of the phones, and the page of each one |
+| `web/phones.py` | the list of the phones, and the page of each one |
+| `web/templates/phone.html`, `web/static/voice-prc.css` | the only part of a page that [Voice Apps' kit](https://github.com/darkponay/voice-apps/blob/main/docs/developers/pages.md#the-kit) cannot draw: a phone's screen beside its keys, and where they are |
 | `web/settings.py` | **System > Remote Control Settings**, with the test of the account |
 | `web/templates/help/` | the online help, one template per topic |
-| `web/static/remote.js`, `web/static/voice-prc.css` | the live view, the keys without loading the page again, and how the screen and the keys look |
+| `web/static/remote.js` | the live view, and the keys without loading the page again. The page works without it |
 
 `deploy/` has the installer, the systemd service, the two Apache files and the product file. `config.example.toml` is
 the `config.toml` of a new installation.

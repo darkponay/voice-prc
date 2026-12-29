@@ -217,7 +217,7 @@ def _check_status(status: int, what: str, body: bytes = b"") -> None:
     if status == 401:
         raise PhoneRefused("the phone refused the remote control account (HTTP 401)")
     if status in (403, 404):
-        raise PhoneFailed(f"the phone refuses {what} (HTTP {status}): is Web Access enabled on it in CUCM?")
+        raise PhoneFailed(f"the phone refuses {what} (HTTP {status}): check that Web Access is enabled on it in CUCM")
     if status != 200:
         raise PhoneFailed(f"the phone answered HTTP {status} ({what})")
 

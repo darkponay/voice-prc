@@ -1,36 +1,33 @@
 <h2>Remote Control</h2>
-<p>Device > Phone, then a device name, opens the phone's Remote Control page: its screen as it was when the page
-loaded, its keys, a number to dial, and what CUCM knows of it. When PRC cannot reach the phone (it is not
-controlled, or not registered), the page has no Keys and no Dial, and the Status box says why.</p>
+<p>Device > Phone, then a device name, opens the phone's Remote Control page: what CUCM knows of it, its screen as it was
+when the page loaded, its keys, and a number to dial. The Status box says what the last action did. When PRC cannot reach
+the phone (it is not controlled, or not registered), the page has only Phone Information, and the Status box says why.</p>
 
-<h3>Phone Screen</h3>
+<h3>Phone Screen and Keys</h3>
 <p>PRC asks the phone for its screen (CGI/Screenshot) when the page opens, and shows it as the phone
-sent it (converted to PNG), with the time it was taken. An older phone takes a few seconds to send it. Refresh, in the
-toolbar, takes a new one.</p>
-<p>Start Live View, in the toolbar, reads the screen again every 3 seconds (Live View Refresh, on
-<a href="{{ help_url }}/remote-settings">Remote Control Settings</a>, sets another time),
-never before the phone has sent the last
-one, and only while the browser tab is visible; Stop Live View stops it. Watching a phone does not count as using
+sent it (converted to PNG), with the time it was taken. An older phone takes a few seconds to send it. Refresh
+takes a new one.</p>
+<p>Start Live View reads the screen again every 3 seconds (Live View Refresh, on
+<a href="{{ help_url }}/remote-settings">Remote Control Settings</a>, sets another time), never before the phone has sent
+the last one, and only while the browser tab is visible; Stop Live View stops it. Watching a phone does not count as using
 the session: an administrator who only watches is logged out after the idle time, as in CUCM. The live view needs
 JavaScript, so its button is not there without it; the rest of the page works.</p>
+<p>Beside the screen, each button presses one key of the phone (CGI/Execute), as a finger would: the softkeys (1 to 5,
+from the left), the navigation keys (Up, Left, Select, Right, Down, Back), the keypad, the phone's lines (as
+configured in CUCM), the feature keys (Messages, Directories, Services, Settings, Info, Applications, Contacts), the
+call keys and the audio keys (Headset, Speaker, Mute, Volume Down, Volume Up). The call keys follow the phone's model:
+on the 8800, 8900, 9800 and 9900 phones, the fixed Transfer, Conference and Hold keys (Key:FixedFeature1 to 3) and
+Release; on the others, Hold and Release (Transfer and Conference are softkeys there). Keys are sent one at a time, in
+the order pressed; the screen is read again right after. When one fails, the Status box says why; with
+JavaScript, the ones pressed after it are not sent: a number typed on the keypad would lose a digit.</p>
+<p>A key name the phone does not know is refused by the phone. But a key the model lacks, or a softkey not shown at
+that moment, may be dropped by the phone without a word: the screen read right after the key shows what happened. A
+call answered, made or ended here is a real call, on the user's phone.</p>
 
-<h3>Keys</h3>
-<p>Each button presses one key of the phone (CGI/Execute), as a finger would: the softkeys (1 to 5, from the
-left, under the screen), the navigation cluster (arrows, Select, Back), the keypad, the phone's lines (as
-configured in CUCM), the feature keys (Messages, Directories, Services, Settings, Info…), the call keys and the
-audio keys (Headset, Speaker, Mute, Volume). The call keys follow the phone's model: on the 8800, 8900, 9800 and
-9900 phones, the fixed Transfer, Conference and Hold keys (Key:FixedFeature1 to 3) and Release; on the others,
-Hold and Release (Transfer and Conference are softkeys there). Keys are sent one at a time, in the order
-pressed; the screen is read again right after.</p>
-<p>A key name the phone does not know is refused by the phone: the line under the screen says so (the Status box
-without JavaScript). But a key the model lacks, or a softkey not shown at that moment, may be dropped by the
-phone without a word: the screen read right after the key shows what happened. A call answered, made or ended
-here is a real call, on the user's phone.</p>
-
+{%- import "voiceapps/fields.html" as kit with context %}
 <h3>Dial</h3>
-<p>The phone dials the number typed on its primary line (Dial:), as if typed on the keypad off-hook: digits,
-* and #, a + in front (Cisco's notes do not list the + for Dial:, so a model may refuse it); spaces, dots,
-dashes and brackets are dropped. With JavaScript, the number stays in the field until the server has taken it.</p>
+{{ kit.descriptions(fields) }}
+<p>A number that cannot be dialed stays in the field, and nothing is sent.</p>
 
 <h3>When the screen or the keys are not available</h3>
 <dl>
@@ -44,7 +41,7 @@ dashes and brackets are dropped. With JavaScript, the number stays in the field 
   <dd>CUCM did not say it for 15 minutes: PRC sends nothing to an address that may be another device's now. The
     reason follows when it is known. Without a reason, the phone was not connected since CUCM started, or its CUCM
     server does not answer.</dd>
-  <dt>Is Web Access enabled on it in CUCM?</dt>
+  <dt>Check that Web Access is enabled on it in CUCM</dt>
   <dd>The phone's web server is off (Phone Configuration, Product Specific Configuration Layout, Web Access), or
     it does not answer CGI/Screenshot or CGI/Execute.</dd>
   <dt>A phone refused the remote control account</dt>

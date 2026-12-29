@@ -135,7 +135,7 @@ def test_the_page_shows_its_settings_and_the_suggested_values(site):
     assert list(page.groups) == ["Remote Control Account Information", "Live View Information"]
     account, live = page.groups.values()
     assert page.values["Remote Control Account"] == "" and page.values["Live View Refresh"] == "4"
-    assert "Use an account with no roles: the phones receive its password in clear." in account.text
+    assert settings.NO_ROLES in page.root.first("fieldset", class_="content-buttonbar").text  # as every warning: a note
     assert "No password is set." in account.text and "Leave both fields empty" not in account.text
     assert "Suggested Value" in live.text and live.text.endswith("seconds 3")
     # Nothing of voice-apps' is asked for again.
@@ -479,14 +479,14 @@ def test_groups_are_a_warning(site):
 def test_the_remote_account_must_not_be_the_account_of_voice_apps(site):
     refused = remote(site, user=API_USER.upper())
     assert refused.status_code == 400 and site.asked == [] and site.cucm.axl.queries == []
-    assert "The remote control account cannot be the CUCM account of this server's applications" in (
-        refused.problems["phones-control-user"])
+    assert refused.problems == {"phones-control-user": settings.SAME_ACCOUNT}
+    assert "cannot be the CUCM account of this server's applications" in settings.SAME_ACCOUNT
     assert site.store.settings() == SET
 
 
 def test_a_saved_password_is_only_reused_for_the_same_account(site):
     needed = remote(site, password="")
-    assert needed.status_code == 400 and settings.PASSWORD_NEEDED in needed.problems["password"]
+    assert needed.status_code == 400 and needed.problems == {"password": texts.required("Remote Control Account Password")}
     assert remote(site).status == [("info", texts.UPDATED)]
     # The same account, the password not typed again: the saved one is tested.
     again = remote(site, "Test Account", password="")
@@ -495,7 +495,7 @@ def test_a_saved_password_is_only_reused_for_the_same_account(site):
     other = remote(site, user="another-remote", password="")
     assert other.status_code == 400 and "type its password" in said(other)
     alone = save(site, phones_control_user="", password=OTHER_SECRET, password_confirm=OTHER_SECRET)
-    assert alone.status_code == 400 and "the password is its own" in alone.problems["phones-control-user"]
+    assert alone.status_code == 400 and alone.problems == {"phones-control-user": texts.required("Remote Control Account")}
     assert len(site.asked) == 2
 
 

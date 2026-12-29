@@ -50,8 +50,8 @@ box says when the phones were last read, and why when CUCM does not answer.
 
 ## See the screen of a phone
 
-1. Open **Device > Phone**, and click the name of the phone. Its page shows the screen as it is now, and the time
-   under it.
+1. Open **Device > Phone**, and click the name of the phone. Its page shows what CUCM knows of the phone. Under that,
+   **Phone Screen and Keys** shows the screen as it is now, with the time.
 2. Click **Refresh** to take the screen again.
 3. Click **Start Live View** to see it change: PRC takes the screen every 3 seconds. Click **Stop Live View** to end.
 
@@ -63,22 +63,25 @@ box says when the phones were last read, and why when CUCM does not answer.
 ## Press the keys of a phone
 
 1. Open the page of the phone, as above.
-2. In **Keys**, click a key. The line under the screen says "“Softkey 1” sent to SEP00AA00000001.", then the screen is
-   taken again. Without JavaScript, the Status box says it.
+2. In **Phone Screen and Keys**, click a key, beside the screen. The Status box says "“Softkey 1” sent to
+   SEP00AA00000001.", and the screen is taken again.
 
 When PRC cannot reach the phone, its page has no keys, and the Status box says why.
 
 **A key does what a finger does.** A call answered, made or ended here is a real call, on this phone.
 
+The keys are sent in the order you press them, and the same key twice is two presses. When one fails, the Status box
+says why. With JavaScript, a line under the key says it too, and the ones that you pressed after it are not sent.
+
 | Keys | Which ones |
 |---|---|
 | Softkeys | Softkey 1 to Softkey 5: the ones under the screen, from the left |
-| Navigation | the four arrows, Select, Back |
+| Navigation | Up, Left, Select, Right, Down, Back |
 | Keypad | 0 to 9, `*` and `#` |
 | Lines | the lines of the phone in CUCM, up to 16 |
 | Features | Messages, Directories, Services, Settings, Info, Applications, Contacts |
 | Call | 8800, 8900, 9800 and 9900 phones: Transfer, Conference, Hold, Release. Other phones: Hold, Release (Transfer and Conference are softkeys there) |
-| Audio | Headset, Speaker, Mute, Volume −, Volume + |
+| Audio | Headset, Speaker, Mute, Volume Down, Volume Up |
 
 Not every phone has every key. A phone refuses a key whose name it does not know, and the page says so. But it may
 ignore, without a word, a key that its model lacks or a softkey that it does not show: look at the screen after the
@@ -90,7 +93,8 @@ key.
 2. In **Dial**, type the number, then click **Dial**. The phone dials it at once, on its first line.
 
 A number has 1 to 32 digits, `*` and `#` included, and may begin with `+`. Spaces, dots, dashes, slashes and brackets
-are dropped. Dial it as from the phone itself, with the prefix for outside calls if there is one.
+are dropped. Dial it as from the phone itself, with the prefix for outside calls if there is one. A number with another
+character stays in the field, with what is wrong under it: nothing was sent.
 
 ## Let PRC control another phone
 

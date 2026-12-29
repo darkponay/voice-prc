@@ -1,7 +1,6 @@
 <h2>Troubleshooting</h2>
-<p>The Status box, at the top of each page, says what is wrong. On the page of a phone, the line under the screen says it
-too. Begin with Device > Phone: it says whether PRC can read CUCM, and whether the remote control account can be
-used.</p>
+<p>The Status box, at the top of each page, says what is wrong. Begin with Device > Phone: it says whether PRC
+can read CUCM, and whether the remote control account can be used.</p>
 
 <h3>The list of phones</h3>
 <dl>
@@ -31,13 +30,15 @@ used.</p>
     CUCM cannot be read now: a change does not show before it can.</dd>
   <dt>"... is no longer controlled by the remote control account, or no longer at the same address ..."</dt>
   <dd>Something changed while your request waited for its turn. Try again: the page then says what changed.</dd>
+  <dt>"The item with key ... was not found in the database"</dt>
+  <dd>This phone is not in CUCM, or no longer. Open it from the list: Device > Phone.</dd>
   <dt>"... is not registered with CUCM"</dt>
   <dd>It is off, disconnected, or refused by CUCM. PRC cannot reach it.</dd>
   <dt>"PRC does not know where ... is registered: nothing is sent to it."</dt>
   <dd>CUCM did not say it for 15 minutes. Refresh the page after a minute. If every phone says so, look at the Status box
     of Device > Phone. If only some do, they were not connected since CUCM started, or their CUCM server does not
     answer.</dd>
-  <dt>"... is Web Access enabled on it in CUCM?"</dt>
+  <dt>"... check that Web Access is enabled on it in CUCM"</dt>
   <dd>The phone's web server is off. In Cisco Unified CM Administration, open the phone, Product Specific Configuration
     Layout, and set Web Access to Enabled. Then click Save and Apply Config: the phone resets.</dd>
   <dt>"The phone does not answer on port 80"</dt>
@@ -77,8 +78,8 @@ used.</p>
   <dt>"The common login of this server does not answer"</dt>
   <dd>The pages cannot be opened. See <a href="{{ help_url }}/login">Login and Sessions</a>.</dd>
   <dt>"This form was already sent, or its page is too old ..."</dt>
-  <dd>You clicked a button twice, or went back in your browser. Nothing was done again. Look at the page as it is now, then
-    try again if needed.</dd>
+  <dd>You clicked a button twice, went back in your browser, or PRC restarted since you opened the page. Nothing was done
+    again. Look at the page as it is now, then try again if needed.</dd>
   <dt>"The attempted action was a violation of security protocols ...", or "Form refused (expired page)"</dt>
   <dd>The page belongs to an earlier session: you logged in again since you opened it. Open it again from the menu.</dd>
   <dt>"Form refused (wrong origin)"</dt>

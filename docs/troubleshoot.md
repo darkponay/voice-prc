@@ -1,7 +1,7 @@
 # Troubleshoot PRC
 
 Search this page for the words you see. "..." stands for a name, a number or a reason. The pages say what is wrong in
-their **Status** box, and the page of a phone also under the screen.
+their **Status** box.
 
 In the examples, `voice-prc-remote` is the remote control account, and `voice-apps-api` the CUCM account of Voice Apps.
 
@@ -153,7 +153,7 @@ time.
 | | It is not a desk phone: its device name does not begin with `SEP` | Nothing: Jabber and CTI ports have no screen that PRC can read |
 | "The phones have not been read in CUCM yet" | PRC has just started | Wait a moment. If it stays: [PRC does not read CUCM](#prc-does-not-read-cucm) |
 | "Where the phones are registered has not been read yet", and every **Status** is Unknown | PRC has just started, or CUCM is slow to answer | Wait a moment, and refresh the page |
-| "This phone is not in CUCM (or no longer is)" | It was deleted, or its name is not the one of the address | Open it from the list |
+| "The item with key "SEP..." was not found in the database." | This phone is not in CUCM, or no longer: it was deleted, or its name is not the one of the address | Open it from the list |
 | "The remote control account voice-prc-remote does not control SEP..." | The phone is not in its Controlled Devices | [Let PRC control another phone](use.md#let-prc-control-another-phone) |
 | "The remote control account voice-prc-remote did not control SEP... when the phones were last read." | CUCM cannot be read now: a change does not show. The reason follows | [PRC does not read CUCM](#prc-does-not-read-cucm) |
 | "SEP... is no longer controlled by the remote control account, or no longer at the same address: nothing was sent to it" | Something changed while the request waited for its turn | Try again: the page then says what changed |
@@ -165,21 +165,22 @@ time.
 
 | What you see | Why | What to do |
 |---|---|---|
-| "is Web Access enabled on it in CUCM?" | The phone answered HTTP 403 or 404: its web server is off, or its model has no screenshot | Enable **Web Access** ([The phones](setup.md#the-phones)) |
+| "check that Web Access is enabled on it in CUCM" | The phone answered HTTP 403 or 404: its web server is off, or its model has no screenshot | Enable **Web Access** ([The phones](setup.md#the-phones)) |
 | "the phone does not answer on port 80" | The network, a firewall, or a phone that restarts | Make the [test below](#does-the-phone-answer) |
 | "the phone did not answer in time", "has not sent its screen yet" | The phone is slow or busy | Try again. A key may have been pressed all the same: look at the screen first |
 | "The phones are busy with other requests: nothing was sent." | PRC sends at most two requests at once, all phones together | Try again. End the live views that nobody watches |
 | "SEP00AA00000001 did not do it: ... URI not found." | This phone does not know this key | Use a softkey, or the menu on its screen |
+| "... What was pressed next was not sent." | You pressed other keys before this one failed: PRC dropped them, so that the phone does not get half a number | Look at the screen, then press them again |
 | "sent to SEP00AA00000001." but the screen does not change | The phone lacks this key, or the softkey is not on its screen: it says nothing | Choose a key that this phone has |
 | "error 6: not supported or not allowed by this model" | The model does not take the request | Nothing: use the phone itself |
 | "is in a format PRC cannot read", "a compressed BMP" | The phone sent a picture that PRC does not know | The keys work all the same |
-| "Type a number of 1 to 32 digits (0-9, * and #, a + in front)." | Another character is in the number | Type the digits only |
+| "Value entered for Number is not valid. 1 to 32 digits: 0 to 9, * and #, a + in front." | Another character is in the number | Type the digits only |
 | A number with `+` is refused | Some models may not accept it | Dial it with your prefix for outside calls |
 | There is no **Start Live View** button | JavaScript is off, or the phone cannot be used now | Read the Status box. The other buttons work without JavaScript |
-| There are no **Keys** and no **Dial** | PRC cannot reach this phone: it is not controlled, or not registered | Read the Status box: its words are in this table or in the one above |
-| "This page belongs to an earlier session: reload it." | You logged in again meanwhile | Load the page again |
-| "PRC answered in an unexpected way (HTTP 503)." | The service restarts, or is stopped | Wait a few seconds, then try again. If it stays, load the page again: [The pages do not open](#the-pages-do-not-open) |
-| "PRC does not answer: the key may not have been sent.", "PRC does not answer: the screen is not up to date." | Your browser no longer reaches the server | Check your own network, look at the screen, then try again |
+| There is no **Phone Screen and Keys** and no **Dial** | PRC cannot reach this phone: it is not controlled, or not registered | Read the Status box: its words are in this table or in the one above |
+| "This form was already sent, or its page is too old: nothing was done again." | PRC restarted (an upgrade, for example), you logged in again, or you opened 50 other pages of phones or settings since this one | The page was loaded again: press the key again |
+| "PRC answered in an unexpected way (HTTP 503): the key may not have been sent." | The service restarts, or is stopped | Wait a few seconds, then try again. If it stays, load the page again: [The pages do not open](#the-pages-do-not-open) |
+| "PRC does not answer: the key may not have been sent.", "the number may not have been dialed.", "the screen is not up to date." | Your browser no longer reaches the server | Check your own network, look at the screen, then try again |
 
 ### Does the phone answer?
 

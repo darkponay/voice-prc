@@ -60,6 +60,14 @@ def test_failed_write_changes_nothing(store):
     assert store.settings() == {"phones.control_user": "remote-a"} and store.secret("remote_password") is None
 
 
+def test_the_settings_and_the_password_are_read_together(store):
+    assert store.settings_and_secret("remote_password") == ({}, None)
+    store.set_settings({"phones.control_user": "remote-a", "phones.live_view_seconds": 9},
+                       secrets={"remote_password": "pw", "another": "x"})
+    assert store.settings_and_secret("remote_password") == (store.settings(), "pw")
+    assert store.settings() == {"phones.control_user": "remote-a", "phones.live_view_seconds": 9}
+
+
 def test_a_setting_written_by_hand_is_given_as_it_is(store):
     """A null is a setting not set; a text that is not JSON is left to config.py, and the page can replace it."""
     with store._write() as db:

@@ -36,6 +36,7 @@ def site(web, monkeypatch):  # noqa: F811
     fake.add_phone(NO_IP, "192.0.2.53", app_users=(CONTROL_USER,), lines=("1005",), **{**more, "model": "Cisco 7841"})
     fake.addresses[NO_IP]["ips"] = []
     monkeypatch.setattr(phone_pages, "SETTLE_SECONDS", 0)
+    state.store.set_settings({"phones.control_user": CONTROL_USER})
     state.cfg = dataclasses.replace(state.cfg, phones=dataclasses.replace(state.cfg.phones, control_user=CONTROL_USER))
     to_phones = FakePhones()
     state.remote = Remote(to_phones)
@@ -359,6 +360,42 @@ def test_the_list_says_that_the_registrations_are_not_read_yet(site, monkeypatch
     assert ("warning", phone_pages.NOT_REGISTERED_YET) in page.status and page.rows[0][5] == "Unknown"
     monkeypatch.setattr(state.common, "locate", real)
     assert phone_pages.NOT_REGISTERED_YET not in said(read(client.get("/ui/phones")))
+
+
+def test_the_list_says_so_too_when_what_it_knew_is_too_old(site, monkeypatch, clock):
+    client, state, _, _ = site
+    assert show(client, "/phones").rows[0][5].startswith("Registered")
+    clock.ahead += 3600
+
+    async def nothing(*args, **kwargs):  # CUCM is slow
+        return ""
+
+    monkeypatch.setattr(state.common, "locate", nothing)
+    page = show(client, "/phones")
+    assert ("warning", phone_pages.NOT_REGISTERED_YET) in page.status and {row[5] for row in page.rows} == {"Unknown"}
+
+
+def test_a_phone_page_says_why_a_change_in_cucm_does_not_show(site, clock):
+    """Somebody adds the phone to the Controlled Devices, or a new phone to CUCM, while CUCM cannot be read."""
+    client, state, admin, _ = site
+    text = said(show(client, f"/phones/{OTHER}"))
+    assert "does not control" in text and "a change shows after a minute at most" in text
+    clock.ahead += 90
+    client.fake.list_problems = {"app_users": "HTTP 401"}
+    why = "The phones and who controls them cannot be read in CUCM now. HTTP 401. Voice Apps, which reads them, tries again."
+    text = said(show(client, f"/phones/{OTHER}"))
+    assert f"did not control {OTHER} when the phones were last read. {why}" in text and "a minute at most" not in text
+    assert why in client.get("/ui/phones/SEP00AA0000FFFF").text
+    key = post(client, admin, "SEP00AA0000FFFF/key", headers=JSON, key="Soft1")
+    assert key.status_code == 404 and key.json()["text"] == f"{phone_pages.NOT_IN_CUCM} {why}"
+
+
+def test_a_phone_that_cucm_never_speaks_of_may_be_unplugged(site):
+    client, _, _, fake = site
+    del client.fake.addresses[DOWN]
+    text = said(show(client, f"/phones/{DOWN}"))
+    assert "PRC does not know where" in text and "may not have been connected since CUCM started, or its CUCM server" in text
+    assert fake.sent == []
 
 
 def test_an_empty_list_says_whether_the_phones_were_read(site):

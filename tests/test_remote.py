@@ -438,6 +438,36 @@ def test_another_password_is_used_at_once_and_the_request_in_progress_ends_with_
     asyncio.run(go())
 
 
+def test_what_allowed_a_request_is_looked_at_again_when_its_turn_has_come():
+    """The phone was taken out of the Controlled Devices, or has moved, while the request waited."""
+    async def go():
+        asked, allowed = [], [True]
+
+        def may_send(*request):
+            asked.append(request)
+            return allowed[0]
+
+        remote, phones, _ = make(may_send=may_send)
+        phones.gate = asyncio.Event()
+        first = asyncio.create_task(remote.screenshot(PHONE, IP))
+        await settle()
+        shot = asyncio.create_task(remote.screenshot(PHONE, IP))
+        key = asyncio.create_task(remote.execute("SEP00AA00000002", "192.0.2.51", ["Key:Soft1"], who="bjones"))
+        await settle()
+        assert asked == [(PHONE, IP, "voice-prc-remote")]  # not before their turn
+        allowed[0] = False
+        remote._clock.now += 60  # the first screen is no longer one to share
+        phones.gate.set()
+        with pytest.raises(RemoteError, match="nothing was sent to it") as refused:
+            await key
+        await first
+        assert refused.value.status == 409 and asked[-1] == ("SEP00AA00000002", "192.0.2.51", "voice-prc-remote")
+        await asyncio.wait([shot])
+        assert len(phones.sent) == 1 and remote._sending == 0 and remote.retry_in() is None
+
+    asyncio.run(go())
+
+
 def test_a_request_waiting_for_its_turn_is_not_sent_with_another_account():
     """The new account may not control these phones: two of them would refuse it, and pause it for the others."""
     async def go():

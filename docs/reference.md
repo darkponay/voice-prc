@@ -58,7 +58,7 @@ Voice Apps reads the phones, once for all its applications. PRC itself asks CUCM
 | the desk phones: description, type, device pool, owner, lines | Voice Apps (AXL) | every 15 minutes, and when a page opens and they are older than 5 minutes. For a phone that is unknown or not controlled yet: older than 1 minute |
 | the phones that each user controls, and the active end users | the same | the same |
 | where each phone is registered, and its IP address | Voice Apps (RisPort70) | when a page shows it, and before anything is sent to the phone, if it is older than 1 minute |
-| the remote control account: does it exist, which phones does it control, its access control groups | PRC (AXL) | when it is saved or tested, and when a phone refuses it. While CUCM says that it cannot be used: when a page opens, every 5 minutes at most |
+| the remote control account: does it exist, which phones does it control, its access control groups | PRC (AXL) | when it is saved or tested, when a phone refuses it, and at each `voice-prc check` and `voice-prc screenshot`. While CUCM says that it cannot be used: when a page opens, every 5 minutes at most |
 
 - A desk phone is a phone whose device name begins with `SEP`. CTI ports, templates, Jabber and the other devices are
   left out.
@@ -67,7 +67,8 @@ Voice Apps reads the phones, once for all its applications. PRC itself asks CUCM
   more than 1000 phones, the list of the phones takes registrations that are older: one minute for each 1000.
 - A page waits a few seconds for CUCM, then shows what is known. Refresh it to see what came meanwhile.
 - What CUCM says of the account when PRC asks it counts more than an older list of Voice Apps.
-- A reading that fails is asked for again after 30 seconds. The last good list stays meanwhile.
+- A reading of the phones that fails is asked for again after 30 seconds. The last good list stays meanwhile. Where the
+  phones are registered is asked again when a page needs it.
 - When the publisher changes on Voice Apps Administration, all that was known is dropped first: nothing goes to an
   address that another CUCM gave.
 - Nothing of the phones is in PRC's database: after a restart, PRC asks Voice Apps, which keeps its lists.
@@ -85,7 +86,10 @@ Both carry the user ID and the password of the remote control account. A phone g
 - the remote control account controls it, as last read;
 - CUCM said less than 15 minutes ago that it is registered, with an IP address.
 
-The address always comes from CUCM, never from the browser. Transfer, Conference and Hold are `Key:FixedFeature1`
+All this is checked again just before the request goes, because it may have waited for its turn. The address always
+comes from CUCM, never from the browser. `voice-prc screenshot` also asks CUCM itself about the account each time.
+
+Transfer, Conference and Hold are `Key:FixedFeature1`
 to `3` on the 8800, 8900, 9800 and 9900 phones. On the others, Hold is `Key:Hold`. Cisco describes these requests in
 its *Cisco Unified IP Phone Services Application Development Notes*.
 
@@ -129,14 +133,16 @@ CUCM locks an account after too many wrong passwords. How many depends on its cr
 | Default Credential Policy | 5 failed logons in 30 minutes | 30 minutes |
 | Enhanced Security Credential Policy | 3 failed logons in 15 minutes | until an administrator unlocks the account |
 
-**The remote control account.** PRC never causes more than 2 refusals in a row. This is a margin: it holds with both
-policies.
+**The remote control account.** The service never causes more than 2 refusals in a row. This is a margin: it holds with
+both policies.
 
 - All the refusals are counted together: the phones', those of **Save** and **Test Account**, and those of `voice-prc
   screenshot`. A test whose answer never came counts too: the password may have reached CUCM.
 - The count is in the database. Neither a restart nor a new password ends it. It ends when CUCM accepts the account,
   or after 30 minutes without a refusal.
 - After 2 refusals, nothing is sent with this account before the end of the count.
+- `voice-prc screenshot` sends nothing after one refusal. But it does not see the requests that the service has on their
+  way: run at the very moment when the service sends a password that has just changed, it can add a third refusal.
 - A phone that refuses the account stops the requests to every phone for 35 minutes. Then one request tries again. A
   new password, or a **Test Account** that succeeds, ends this pause.
 - Before this pause, PRC reads in CUCM whether the account still controls the phone. If it does not, only this phone is
@@ -218,7 +224,7 @@ curl --unix-socket /run/voice-prc/http.sock http://localhost/health
 | `phones`, `phones controlled` | how many; `null` before the first read |
 | `remote control paused (CUCM refused the account, minutes left)` | `null` when the phones may be used |
 | `read by voice-apps` | for each list, and for the addresses: how long ago CUCM was asked |
-| `problems` | why the `phones` or the `addresses` cannot be read now. Empty: all is well |
+| `problems` | why the `phones` or the `addresses` could not be read, the last time that PRC asked. Empty: all is well. A problem of the `addresses` is dropped after 15 minutes: they are asked for only when a page needs them |
 
 `ready` does not depend on the remote control account.
 

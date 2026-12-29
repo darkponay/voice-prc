@@ -17,7 +17,7 @@ import os
 import sqlite3
 import threading
 import time
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
@@ -197,8 +197,20 @@ class Store:
     def settings(self) -> dict[str, Any]:
         """The settings set on the config page: {"section.name": value}. A null written by hand is a setting not set; a text
         that is not JSON is given as it is: config.py says if it can be used, and the pages can replace it."""
+        return self._settings(self._read("SELECT key, value FROM setting"))
+
+    def settings_and_secret(self, name: str) -> tuple[dict[str, Any], str | None]:
+        """settings() and secret(name), as they were at the same moment: a password read apart could be the one of another
+        account, saved in between."""
+        rows = self._read("SELECT key, value, 0 AS secret FROM setting UNION ALL "
+                          "SELECT name, value, 1 FROM secret WHERE name = ?", (name,))
+        return (self._settings(r for r in rows if not r["secret"]),
+                next((r["value"] for r in rows if r["secret"]), None))
+
+    @staticmethod
+    def _settings(rows: Iterable[sqlite3.Row]) -> dict[str, Any]:
         out = {}
-        for r in self._read("SELECT key, value FROM setting"):
+        for r in rows:
             try:
                 value = json.loads(r["value"])
             except ValueError:

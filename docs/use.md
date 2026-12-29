@@ -167,10 +167,10 @@ An alias makes it shorter: `alias voice-prc='sudo -u voice-prc voice-prc'`
 
 - `-c FILE`, before the command, names another configuration file, and `-v` shows more messages.
 - A command ends with 2 when the configuration file or the database cannot be used, and `phones` and `screenshot` when
-  Voice Apps does not give them the phones. It says why.
+  Voice Apps does not give them the phones, or CUCM does not answer `screenshot`. It says why.
 - No command changes a setting: the pages do.
-- `check` sends the password of the CUCM account once more each time. Do not repeat it while CUCM refuses it. `phones`
-  and `screenshot` ask only Voice Apps.
+- `check` and `screenshot` send the password of the CUCM account once more each time. Do not repeat them while CUCM
+  refuses it. `phones` asks only Voice Apps.
 - `screenshot` sends nothing to the phone if the remote control account was refused less than 30 minutes ago.
 
 ```bash

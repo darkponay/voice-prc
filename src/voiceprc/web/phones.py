@@ -95,9 +95,12 @@ GONE = "This phone is not in CUCM (or no longer is), as PRC last read it."
 NOT_CONTROLLED = ("The remote control account {user} does not control {name}: in Cisco Unified CM Administration, add "
                   "{name} to its Controlled Devices (see the documentation, “CUCM setup”), then refresh this page: a change "
                   "shows after a minute at most.")
+# The same while CUCM cannot be read: no change shows, and the reason follows (PHONES_NOT_READ).
+NOT_CONTROLLED_THEN = "The remote control account {user} did not control {name} when the phones were last read."
 NOT_REGISTERED = "{name} is not registered with CUCM ({status}): PRC cannot reach it."
 NOWHERE = "no registration known"  # its status then
-NO_REGISTRATION = "PRC does not know where {name} is registered: nothing is sent to it. Try again in a moment."
+NO_REGISTRATION = ("PRC does not know where {name} is registered: nothing is sent to it. Try again in a minute. If it stays, "
+                   "the phone may not have been connected since CUCM started, or its CUCM server does not answer.")
 REGISTRATIONS_STOPPED = "PRC does not know where {name} is registered: nothing is sent to it. {why}"
 NO_IP = "{name} is registered, but CUCM gives no IP address for it."
 SCREEN_SLOW = "{name} has not sent its screen yet: refresh the page in a moment."
@@ -221,7 +224,7 @@ class PhonePages:
         if read_at is not None:
             messages.append(("info", READ_ON.format(when=self.when(read_at))))
             if (listed and not state.trouble.get("addresses")
-                    and all(state.common.address_age(phone.name) is None for phone in listed)):
+                    and all(state.registration(phone.name) is None for phone in listed)):
                 messages.append(("warning", NOT_REGISTERED_YET))
         elif state.cucm_known and not state.trouble.get("phones"):
             messages.append(("warning", NOT_READ_YET))
@@ -263,7 +266,8 @@ class PhonePages:
             return None
         reg = state.registration(phone.name)
         if not inventory.controls(phone.name):
-            problem = self._account_off() or NOT_CONTROLLED.format(user=inventory.account, name=phone.name)
+            text = NOT_CONTROLLED_THEN if state.trouble.get("phones") else NOT_CONTROLLED
+            problem = self._account_off() or self._and_why(text.format(user=inventory.account, name=phone.name))
             return Target(phone, reg, None, problem, 409, controlled=False)
         if state.cucm is None:  # after a refusal, CUCM could not be asked whether the account controls the phone
             return Target(phone, reg, None, state.cucm_missing, 503)
@@ -299,18 +303,23 @@ class PhonePages:
         moment = datetime.fromisoformat(iso).astimezone(self._zone())
         return f"{moment:%H:%M:%S} {self.when(iso).rsplit(' ', 1)[-1]}"
 
+    def _and_why(self, text: str) -> str:
+        """This text about the phones as last read and, when they cannot be read in CUCM now, why."""
+        why = self.state.trouble.get("phones")
+        return f"{text} {PHONES_NOT_READ.format(why=_sentence(why))}" if why else text
+
     def _no_phone(self, session: Session, *, wants_json: bool = False) -> Response:
         """_target found none: 404, unless the phones were not read yet (after a start, or with another CUCM)."""
         unread = self.state.inventory is None
         if wants_json:
             why = self._cucm_notice() or _sentence(self.state.trouble.get("phones") or NOT_READ)
-            text = why if unread else NOT_IN_CUCM
+            text = why if unread else self._and_why(NOT_IN_CUCM)
             return JSONResponse({"ok": False, "error": text, "text": text}, status_code=503 if unread else 404,
                                 headers=self._headers)
         if unread:
             return self._redirect(PHONES_PATH)  # the list says why
         return self.missing(session, title="Remote Control", key="", related=[("phones", "Back To Find/List")],
-                            topic="phones", text=GONE)
+                            topic="phones", text=self._and_why(GONE))
 
     async def phone_page(self, request: Request) -> Response:
         """“Remote Control”: the phone's facts, its screen as it is now and its keys."""

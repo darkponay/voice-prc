@@ -179,10 +179,14 @@ def test_what_is_asked_of_voice_apps(fake):
     common = CommonPhones(fake.client())
     asyncio.run(common.read(300, wait=4))
     asyncio.run(common.locate([PHONE], 60, wait=4))
-    asyncio.run(common.locate([f"SEP{n:012X}" for n in range(4000)], 240))  # more than it takes in one request: all
-    (path, lists), (_, one), (_, every) = fake.questions
+    many = [f"SEP{n:012X}" for n in range(4000)]  # more than it takes in one request
+    asyncio.run(common.locate(many, 240, wait=4))
+    (path, lists), (_, one), (_, first), (_, second) = fake.questions
     assert path == "/phones" and set(lists["lists"]) == set(LISTS) and (lists["max_age"], lists["wait"]) == (300, 4)
-    assert one["names"] == [PHONE] and one["max_age"] == 60 and every["names"] is None and every["max_age"] == 240
+    assert one["names"] == [PHONE] and one["max_age"] == 60
+    # Never "every phone" (None): Voice Apps would spend its few questions on Jabber and the CTI ports.
+    assert first["names"] + second["names"] == many and len(first["names"]) == 3600
+    assert first["max_age"] == second["max_age"] == 240 and first["wait"] == 4 and second["wait"] < 4  # 4 s in all
 
 
 def test_the_reasons_of_voice_apps_are_given_once(fake):

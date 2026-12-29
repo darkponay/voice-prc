@@ -27,12 +27,16 @@ used.</p>
 <dl>
   <dt>"The remote control account ... does not control ..."</dt>
   <dd>Add the phone to the Controlled Devices of the account, in Cisco Unified CM Administration, then open the phone's
-    page again: a change shows after a minute at most.</dd>
+    page again: a change shows after a minute at most. "... did not control ... when the phones were last read" says that
+    CUCM cannot be read now: a change does not show before it can.</dd>
+  <dt>"... is no longer controlled by the remote control account, or no longer at the same address ..."</dt>
+  <dd>Something changed while your request waited for its turn. Try again: the page then says what changed.</dd>
   <dt>"... is not registered with CUCM"</dt>
   <dd>It is off, disconnected, or refused by CUCM. PRC cannot reach it.</dd>
   <dt>"PRC does not know where ... is registered: nothing is sent to it."</dt>
   <dd>CUCM did not say it for 15 minutes. Refresh the page after a minute. If every phone says so, look at the Status box
-    of Device > Phone.</dd>
+    of Device > Phone. If only some do, they were not connected since CUCM started, or their CUCM server does not
+    answer.</dd>
   <dt>"... is Web Access enabled on it in CUCM?"</dt>
   <dd>The phone's web server is off. In Cisco Unified CM Administration, open the phone, Product Specific Configuration
     Layout, and set Web Access to Enabled. Then click Save and Apply Config: the phone resets.</dd>

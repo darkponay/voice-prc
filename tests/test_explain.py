@@ -50,6 +50,7 @@ def said(doing, answer):
 def test_a_refused_password_is_corrected_on_voice_apps_administration(doing):
     text = said(doing, httpx.Response(401))
     assert f"CUCM refuses the account {USER} or its password (HTTP 401)" in text
+    assert text.endswith("once every 35 minutes at most, so that CUCM does not lock it.")
     assert "on Voice Apps Administration (CUCM Settings)" in text and "once every 35 minutes at most" in text
 
 
@@ -110,7 +111,8 @@ def test_a_server_that_does_not_answer(doing):
 
 
 def test_cucm_limiting_requests():
-    assert "CUCM is limiting requests right now" in said(ACCOUNT, httpx.Response(503))
+    text = said(ACCOUNT, httpx.Response(503))
+    assert "CUCM is limiting requests right now" in text and text.endswith("): try again in a minute.")  # PRC does not
 
 
 def test_anything_else_is_shown_as_it_came_and_cut():

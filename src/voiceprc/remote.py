@@ -5,7 +5,9 @@ Who may control which phone:
   number they dial is logged with their user ID;
 - a phone is sent a request only if it is a desk phone of CUCM (cucm/phones.py), one of the
   remote control account's Controlled Devices, and registered with an IP address: CUCM said
-  so 15 minutes ago at most (cucm/common.py). Its address comes only from CUCM.
+  so 15 minutes ago at most (cucm/common.py). Its address comes only from CUCM. All this is
+  looked at again when the request's turn has come (may_send): it may have waited, and the
+  account, the CUCM or the phone may be another one since.
 
 The remote control account's password (the phones check it with CUCM) counts toward the
 account's lockout each time CUCM refuses it. CUCM locks an account after 5 failed logons in 30
@@ -16,7 +18,8 @@ without one), whatever sends the password: the phones, or "Test Account" on Syst
 Control Settings, or "voice-prc screenshot". One count per account (FailureBook), kept in the
 database: neither a restart nor a new password resets it (only CUCM accepting the account, or the
 end of the streak), and the service and the command line read each other's refusals (at most
-SYNC_SECONDS late):
+SYNC_SECONDS late; a request still on its way is in no count, so the command, run while the
+service sends a password that has just changed, can add one refusal to the two):
 - while the count is LIMIT, nothing is sent, neither to a phone nor to CUCM's authentication
   service, until the streak ends;
 - requests to the phones go one at a time until a phone has accepted the account (at the
@@ -70,6 +73,8 @@ NOT_SET_UP = ("Remote control is not set up: no remote control account or no pas
               "Settings).")
 BUSY = "The phones are busy with other requests: nothing was sent. Try again in a moment."
 CHANGED = "The remote control account was changed meanwhile: nothing was sent to {phone}. Try again."
+NOT_ANY_MORE = ("{phone} is no longer controlled by the remote control account, or no longer at the same address: nothing "
+                "was sent to it. Try again.")
 REPLACED = "The remote control account was changed while {phone} answered: try again."
 NO_LONGER_CONTROLLED = ("{phone} refused the remote control account {user}: CUCM says the account no longer controls "
                         "it (its Controlled Devices). Nothing more is sent to it.")
@@ -189,7 +194,8 @@ class Remote:
     def __init__(self, client: PhoneClient | None, *, why: str = NOT_SET_UP, book: FailureBook | None = None,
                  retry_seconds: float = AUTH_RETRY_SECONDS, wait_seconds: float = WAIT_SECONDS,
                  clock: Callable[[], float] = time.monotonic,
-                 still_controls: Callable[[str], Awaitable[bool | None]] | None = None) -> None:
+                 still_controls: Callable[[str], Awaitable[bool | None]] | None = None,
+                 may_send: Callable[[str, str, str], bool] | None = None) -> None:
         # None: no remote control account, no password... (`why`): nothing is ever sent.
         self._phones: InUse[PhoneClient] | None = None if client is None else InUse(client)
         self.why = why
@@ -201,6 +207,8 @@ class Remote:
         # Whether the account still controls a phone that refused it (CUCM itself asked again, no
         # password sent): set by server.State. None: not asked, the refusal pauses every phone.
         self.still_controls = still_controls
+        # Just before a request goes to (phone, ip, with this account): may it, still? Set by server.State.
+        self.may_send = may_send
         self._retry_seconds = retry_seconds
         self._wait_seconds = wait_seconds
         self._clock = clock
@@ -325,15 +333,18 @@ class Remote:
         finally:
             self._done()
 
-    async def _guarded(self, phone: str, work, deadline: float, user: str):
+    async def _guarded(self, phone: str, ip: str, work, deadline: float, user: str):
         """Run one request to a phone, work(client), in its turn (the account's count, its pause). `user`: the
         account when the request was made. Another one since then may not control this phone, which would refuse it:
-        nothing is sent. The same one with a new password goes on."""
+        nothing is sent. The same one with a new password goes on, if the phone may still have it (may_send)."""
         epoch = await self._take(deadline)
-        phones = self._phones
+        phones = self._phones  # nothing is awaited from here until the request goes
         if phones is None or phones.thing.user.casefold() != user.casefold():
             self._done()
             raise RemoteError(self.why if phones is None else CHANGED.format(phone=phone), status=503)
+        if self.may_send is not None and not self.may_send(phone, ip, user):
+            self._done()
+            raise RemoteError(NOT_ANY_MORE.format(phone=phone), status=409)
         try:
             async with phones.use() as client:
                 result = await work(client)
@@ -430,7 +441,7 @@ class Remote:
                 except image.ImageError as exc:
                     raise RemoteError(f"{phone}: {exc}.") from None
 
-            picture = await self._guarded(phone, take, deadline, user)
+            picture = await self._guarded(phone, ip, take, deadline, user)
             screen = Screen(picture, _now(), ip)
             if self._key_gen.get(key, 0) == gen:  # no key meanwhile: the screen is current
                 self._shots[key] = (self._clock(), gen, screen)
@@ -457,7 +468,7 @@ class Remote:
             self._key_gen[key] = self._key_gen.get(key, 0) + 1
             self._shots.pop(key, None)
             try:
-                results = await self._guarded(phone, lambda client: client.execute(ip, uris), deadline, user)
+                results = await self._guarded(phone, ip, lambda client: client.execute(ip, uris), deadline, user)
             except RemoteError as exc:
                 log.warning("remote control: %s sent %s to %s: not done: %s", who, sent, phone, exc)
                 raise

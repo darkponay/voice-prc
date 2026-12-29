@@ -12,7 +12,7 @@ import pytest
 from voiceapps_client.testing import PUBLISHER, FakeVoiceApps
 
 from voiceprc import server
-from voiceprc.cucm import phones, soap
+from voiceprc.cucm import common, phones, soap
 from voiceprc.cucm.phones import Account
 from voiceprc.phone.client import PhoneRefused
 from voiceprc.remote import RemoteError
@@ -163,6 +163,47 @@ def test_health(state, fake):
     assert health["read by voice-apps"]["phones"] == 2 and "SEP" not in str(health)
 
 
+def test_health_forgets_a_problem_of_the_addresses_that_nobody_asked_about_since(state, fake, clock):
+    asyncio.run(state.look_up_all())
+    clock.ahead += server.ADDRESS_AGE + 1
+    fake.list_problems = {"addresses": "HTTP 503"}
+    asyncio.run(state.look_up_all())
+    assert state.health()["problems"] == {"addresses": "HTTP 503"} and "problems" not in state.health()["read by voice-apps"]
+    clock.ahead += 16 * 60  # no page since: PRC does not know whether it lasts
+    asyncio.run(state.refresh())
+    assert "HTTP 503" not in str(state.health())
+
+
+def test_a_key_does_not_wait_for_what_another_page_reads(state, fake, clock, monkeypatch):
+    async def go():
+        await state.look_up(PHONE)
+        clock.ahead += server.NEW_AGE + 1
+        await state.locate(PHONE)
+        reading, answer = asyncio.Event(), asyncio.Event()
+
+        async def read(max_age, wait=4.0):
+            reading.set()
+            await answer.wait()
+            return ""
+
+        monkeypatch.setattr(state.common, "read", read)
+        page = asyncio.create_task(state.look_up(OTHER))  # not controlled: the lists are asked for again
+        await reading.wait()
+        async with asyncio.timeout(2):
+            await state.look_up(PHONE)  # its lists are young enough
+        answer.set()
+        await page
+
+    asyncio.run(go())
+
+
+def test_the_list_never_waits_for_an_address_to_be_too_old_to_ask_again(state, fake, monkeypatch):
+    asyncio.run(state.refresh())
+    monkeypatch.setattr(server, "NAMES_PER_QUESTION", 0.1)  # as with 20000 phones: 20 questions, one a minute
+    asyncio.run(state.locate())
+    assert asked(fake, "/addresses")[0]["max_age"] == common.ADDRESS_MAX_AGE / 2
+
+
 # ----- the job ---------------------------------------------------------------------------------------
 
 
@@ -186,6 +227,54 @@ def test_the_job_keeps_the_phones_and_reads_them_at_once_when_the_settings_chang
             await asyncio.gather(job, return_exceptions=True)
 
     asyncio.run(work())
+
+
+def test_the_job_asks_again_soon_after_a_failure_that_a_page_met(state, fake, clock, monkeypatch):
+    """The page asked for younger lists than the job does: without it, the page would go on saying that CUCM fails."""
+    monkeypatch.setattr(server, "RETRY_SECONDS", 0.01)
+
+    async def work():
+        job = asyncio.create_task(state.keep_phones())
+        try:
+            async with asyncio.timeout(10):
+                while state.inventory is None:
+                    await asyncio.sleep(0.005)
+            await asyncio.sleep(0.05)
+            assert len(asked(fake, "/phones")) == 1  # it sleeps for 15 minutes
+            clock.ahead += server.NEW_AGE + 1
+            fake.list_problems = {"app_users": "HTTP 503"}
+            await state.look_up(OTHER)
+            assert state.trouble["phones"] == "HTTP 503" == state.health()["problems"]["phones"]
+            fake.list_problems = {}
+            clock.ahead += server.ASK_AGAIN_SECONDS
+            async with asyncio.timeout(10):
+                while state.trouble["phones"]:
+                    await asyncio.sleep(0.005)
+            assert state.phones_age() < 5 and state.health()["problems"] == {}
+        finally:
+            job.cancel()
+            await asyncio.gather(job, return_exceptions=True)
+
+    asyncio.run(work())
+
+
+def test_the_job_does_not_have_every_list_read_again_for_the_one_that_fails(state, clock, monkeypatch):
+    """max_age holds for all of them: with a minute, the good ones would be read each minute for as long as it lasts."""
+    ages = []
+
+    async def refresh(max_age):
+        ages.append(max_age)
+        raise asyncio.CancelledError
+
+    asyncio.run(state.refresh())
+    monkeypatch.setattr(state, "refresh", refresh)
+    state.trouble["phones"] = "HTTP 503"
+    for ahead in (0, 200, 5000):
+        clock.ahead += ahead
+        with pytest.raises(asyncio.CancelledError):
+            asyncio.run(state.keep_phones())
+    young, oldest, rest = ages
+    assert young == server.NEW_AGE and 198 < oldest < state.phones_age() - 5000 and rest == server.REST_AGE
 
 
 def test_an_error_does_not_end_the_job(state, monkeypatch, caplog):
@@ -284,6 +373,26 @@ def test_after_a_refusal_cucm_that_cannot_say_leaves_the_account_paused(state, c
     assert state.remote.retry_in() > 2000
 
 
+def test_a_request_that_waited_does_not_go_to_a_phone_that_cucm_no_longer_gives_to_the_account(state, fake, cucm):
+    """Two pages show the same phone. The first one is refused: the second one would be too, and every phone would pause."""
+    async def go():
+        await state.look_up(PHONE)
+        phones_ = state.remote.client
+        cucm.axl.answers["FROM applicationuserdevicemap"] = [{"devicename": OTHER}]
+        phones_.answer, phones_.gate = PhoneRefused("HTTP 401"), asyncio.Event()
+        both = [asyncio.create_task(state.remote.screenshot(PHONE, "192.0.2.50")) for _ in range(2)]
+        await asyncio.sleep(0.02)
+        phones_.gate.set()
+        first, second = await asyncio.gather(*both, return_exceptions=True)
+        assert "no longer controls it" in str(first) and "nothing was sent to it" in str(second)
+        assert len(phones_.sent) == 1 and state.remote.book.count(CONTROL_USER) == 1 and state.remote.retry_in() is None
+        phones_.answer = None
+        await state.look_up(OTHER)
+        await state.remote.screenshot(OTHER, "192.0.2.50")  # the others go on
+
+    asyncio.run(go())
+
+
 def test_an_answer_about_the_account_before_is_not_kept(state, cucm):
     async def go():
         await state.refresh()
@@ -319,6 +428,150 @@ def test_nothing_goes_to_an_address_of_another_cucm(state, fake):
     assert state.inventory is None and state.registration(PHONE) is None and state.phones_age() is None
 
 
+def test_a_request_that_waited_does_not_go_to_an_address_of_the_cucm_before(state, fake):
+    async def go():
+        for name in (PHONE, OTHER):
+            fake.lists["app_users"][CONTROL_USER] = [PHONE, OTHER]
+            await state.look_up(name)
+        phones_ = state.remote.client
+        phones_.gate = asyncio.Event()
+        shot = asyncio.create_task(state.remote.screenshot(PHONE, "192.0.2.50"))
+        await asyncio.sleep(0.02)
+        key = asyncio.create_task(state.remote.execute(OTHER, "192.0.2.50", ["Key:Soft1"], who="bjones"))
+        await asyncio.sleep(0.02)
+        fake.set_cucm(publisher=OTHER_PUBLISHER)
+        await state.take_settings(await state.apps.settings())
+        assert state.remote.client is phones_  # the same account, the same password
+        phones_.gate.set()
+        with pytest.raises(RemoteError, match="nothing was sent to it"):
+            await key
+        await shot
+        assert len(phones_.sent) == 1
+
+    asyncio.run(go())
+
+
+def test_a_request_goes_only_where_cucm_says_that_the_phone_is(state, fake, clock):
+    asyncio.run(state.look_up(PHONE))
+    asyncio.run(state.common.locate([OTHER], 60))
+    assert state.may_send(PHONE, "192.0.2.50", CONTROL_USER) and state.may_send(PHONE, "192.0.2.50", CONTROL_USER.upper())
+    assert not state.may_send(PHONE, "192.0.2.60", CONTROL_USER)  # it has moved
+    assert not state.may_send(PHONE, "192.0.2.50", "another")
+    assert not state.may_send(OTHER, "192.0.2.50", CONTROL_USER)  # not controlled
+    clock.ahead += 16 * 60
+    assert not state.may_send(PHONE, "192.0.2.50", CONTROL_USER)  # said too long ago
+    fake.register(PHONE)
+    asyncio.run(state.look_up(PHONE))
+    assert not state.may_send(PHONE, "192.0.2.50", CONTROL_USER)  # no longer registered
+
+
+def slow_database(state, monkeypatch, seen):
+    """The database takes its time to give the settings: what the pages would find meanwhile."""
+    real = state.store.settings_and_secret
+
+    def settings_and_secret(name):
+        seen.append((state.remote.user, state.shared.api_user, state.shared.publisher, state.inventory))
+        return real(name)
+
+    monkeypatch.setattr(state.store, "settings_and_secret", settings_and_secret)
+
+
+def broken_database(state, monkeypatch):
+    def settings_and_secret(name):
+        raise sqlite3.OperationalError("disk I/O error")
+
+    monkeypatch.setattr(state.store, "settings_and_secret", settings_and_secret)
+
+
+@pytest.fixture
+def pairs(tmp_path, fake, cucm):
+    """PRC's state, and each (user, password) that the phones' client was made with."""
+    made = []
+
+    def phones_client(user, password):
+        made.append((user, password))
+        return named(FakePhones(), user)
+
+    state = make_state(tmp_path, fake=fake, cucm=cucm, settings={"phones.control_user": CONTROL_USER},
+                       password=CONTROL_PASSWORD, phones=phones_client)
+    yield state, made
+    state.store.close()
+
+
+def test_the_password_of_an_account_never_goes_with_another_account(pairs, fake, monkeypatch):
+    """The new account is saved, but could not be taken at once; then the settings of Voice Apps change."""
+    state, made = pairs
+    state.store.set_settings({"phones.control_user": "another"}, secrets={"remote_password": "Another-1!"})
+    with monkeypatch.context() as broken:
+        broken_database(state, broken)
+        with pytest.raises(sqlite3.Error):
+            asyncio.run(state.apply_settings())
+    fake.set_cucm(api_user="")  # and back: the client is made again
+    asyncio.run(state.take_settings(asyncio.run(state.apps.settings())))
+    fake.set_cucm(api_user=API_USER)
+    asyncio.run(state.take_settings(asyncio.run(state.apps.settings())))
+    assert made == [(CONTROL_USER, CONTROL_PASSWORD), ("another", "Another-1!")]
+    assert state.cfg.phones.control_user == "another" == state.remote.user
+
+
+def test_settings_broken_by_hand_do_not_stop_a_change_of_voice_apps(pairs, fake):
+    state, made = pairs
+    state.store.set_settings({"phones.live_view_seconds": -5})
+    fake.set_cucm(publisher=OTHER_PUBLISHER)
+    asyncio.run(state.take_settings(asyncio.run(state.apps.settings())))
+    assert state.shared.publisher == OTHER_PUBLISHER and state.remote.user == CONTROL_USER and len(made) == 1
+    state.store.set_settings({"phones.control_user": "another"}, secrets={"remote_password": "Another-1!"})
+    fake.set_cucm(publisher=PUBLISHER)
+    asyncio.run(state.take_settings(asyncio.run(state.apps.settings())))
+    assert state.shared.publisher == PUBLISHER and state.remote.client is None and len(made) == 1  # not its password
+
+
+def test_another_account_and_its_phones_are_there_together(state, monkeypatch):
+    """Else a phone that only the new account controls would receive the password of the old one."""
+    asyncio.run(state.refresh())
+    before = state.inventory
+    state.told(said(phones.APPLICATION, OTHER, user="another"))  # the page has just asked CUCM
+    state.store.set_settings({"phones.control_user": "another"}, secrets={"remote_password": "Another-1!"})
+    seen = []
+    slow_database(state, monkeypatch, seen)
+    asyncio.run(state.apply_settings())
+    ((user, _, _, inventory),) = seen
+    assert user == CONTROL_USER and inventory.controlled == before.controlled == {PHONE} and inventory.account == CONTROL_USER
+    assert state.remote.user == "another" == state.inventory.account and state.inventory.controlled == {OTHER}
+
+
+def test_settings_that_cannot_be_read_change_nothing(state, fake, monkeypatch):
+    asyncio.run(state.refresh())
+    client, inventory, cucm = state.remote.client, state.inventory, state.cucm
+    state.store.set_settings({"phones.control_user": "another"}, secrets={"remote_password": "Another-1!"})
+    broken_database(state, monkeypatch)
+    with pytest.raises(sqlite3.Error):
+        asyncio.run(state.apply_settings())
+    assert state.cfg.phones.control_user == CONTROL_USER
+    fake.set_cucm(publisher=OTHER_PUBLISHER)
+    with pytest.raises(sqlite3.Error):
+        asyncio.run(state.take_settings(asyncio.run(state.apps.settings())))
+    assert state.shared.publisher == PUBLISHER
+    assert state.remote.client is client and state.inventory is inventory and state.cucm is cucm
+
+
+def test_the_settings_of_voice_apps_change_in_one_step(state, fake, cucm, monkeypatch):
+    """The account of Voice Apps becomes the remote control account: nothing goes out while the old clients are closed."""
+    asyncio.run(state.refresh())
+    closed = []
+    old = state.cucm
+    real = old.thing.aclose
+
+    async def aclose():
+        closed.append((state.remote.client, state.cucm is old))
+        await real()
+
+    monkeypatch.setattr(old.thing, "aclose", aclose)
+    fake.set_cucm(api_user=CONTROL_USER)
+    asyncio.run(state.take_settings(asyncio.run(state.apps.settings())))
+    assert closed == [(None, False)] and state.remote.why == SAME_ACCOUNT.format(user=CONTROL_USER)
+
+
 def test_a_reading_that_ends_after_another_cucm_was_set_says_nothing(state, fake, monkeypatch):
     async def go():
         async def read(max_age, wait=4.0):
@@ -336,7 +589,7 @@ def test_a_reading_that_ends_after_another_cucm_was_set_says_nothing(state, fake
 def test_nothing_is_sent_while_the_account_of_voice_apps_is_not_known(state, fake):
     """It could be the same one: the phones would receive its password in clear."""
     def why():
-        return remote_account(state.cfg, state.store, state.shared)[2]
+        return remote_account(state.cfg, CONTROL_PASSWORD, state.shared)[2]
 
     assert why() == ""
     fake.set_cucm(api_user="", password="")

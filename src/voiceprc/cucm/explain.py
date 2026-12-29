@@ -19,8 +19,10 @@ ACCOUNT = "account"  # AXL, SQL
 WHERE = "on Voice Apps Administration (CUCM Settings)"
 
 REFUSED = ("CUCM refuses the account {user} or its password (HTTP 401): it is locked, or its password was changed in "
-           f"CUCM. Set it {WHERE}. Until then, PRC sends it once every 35 minutes at most, so that CUCM does not "
-           "lock it.")
+           f"CUCM. Set it {WHERE}. {{again}}")
+# Then: what the service does, and what a command cannot do.
+SERVICE_WAITS = "Until then, PRC sends it once every 35 minutes at most, so that CUCM does not lock it."
+COMMAND_SENDS = "Each run of this command sends it once more: do not repeat it meanwhile, or CUCM locks the account."
 NO_AXL_ROLE = ("CUCM accepts the account {user} and its password, but refuses AXL (HTTP 403): give the account the "
                "roles “Standard AXL API Users” and “Standard AXL API Access” (see the documentation, “CUCM setup”).")
 NO_SQL_ROLE = ("CUCM accepts the account {user}, but refuses PRC's reading of the remote control account ({reason}): give "
@@ -38,7 +40,7 @@ AXL_INACTIVE = ("{host} does not answer AXL (HTTP 404): activate “Cisco AXL We
                 "Unified Serviceability > Tools > Service Activation).")
 AXL_FAULT = ("CUCM refuses the AXL request ({reason}): is the AXL version {version}, set "
              f"{WHERE}, CUCM's (15.0 for CUCM 15) or an older one?")
-RATE_LIMITED = "CUCM is limiting requests right now ({reason}): PRC tries again in a moment."
+RATE_LIMITED = "CUCM is limiting requests right now ({reason}): try again in a minute."
 UNEXPECTED = "CUCM answered in an unexpected way ({reason})."
 
 
@@ -57,10 +59,11 @@ def _verify_failure(exc: BaseException) -> str | None:
     return None
 
 
-def explain(exc: BaseException, doing: str, *, host: str, user: str, version: str) -> str:
-    """The text for `exc`, met on the CUCM `host` with the account `user` and the AXL version `version`."""
+def explain(exc: BaseException, doing: str, *, host: str, user: str, version: str, again: str = SERVICE_WAITS) -> str:
+    """The text for `exc`, met on the CUCM `host` with the account `user` and the AXL version `version`. `again`: what
+    happens to a refused password."""
     reason = (str(exc) or type(exc).__name__)[:300]
-    said = {"host": host, "user": user, "version": version, "reason": reason}
+    said = {"host": host, "user": user, "version": version, "reason": reason, "again": again}
     if isinstance(exc, soap.CucmAuthError):
         return REFUSED.format(**said)
     if isinstance(exc, soap.CucmForbidden):

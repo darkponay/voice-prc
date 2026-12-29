@@ -66,6 +66,9 @@ Rules to keep:
 - **Never send a refused password again.** Everything that sends the password of the remote control account goes
   through `remote.py`, which counts the refusals.
 - **The browser gives the name of a phone, never an address.** The address comes from CUCM, by Voice Apps.
+- **What allowed a request is checked again when it goes** (`State.may_send`): it may have waited for its turn. Await
+  nothing between this check and the request, nor between a change of the account and the one of its client
+  (`State.apply_settings`, `take_settings`).
 - **No address of another CUCM.** The phones that Voice Apps gives count only while they are about the publisher of the
   settings (`CommonPhones.about`), compared each time.
 - **What CUCM has just said of the account counts more than an older list** (`State.told`): else a phone that refused

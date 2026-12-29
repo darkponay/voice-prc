@@ -22,7 +22,7 @@ from voiceprc.cucm import soap
 from voiceprc.phone.client import PhoneRefused
 from voiceprc.store import Store
 from voiceprc.web.settings import DEFAULTS, TITLE
-from tests.fakecucm import FakeClients, FakeCucm, controlling
+from tests.fakecucm import Clock, FakeClients, FakeCucm, controlling
 from tests.test_remote import FakePhones
 
 URL = "https://svc.example.test/prc"
@@ -165,13 +165,14 @@ class Commands:
         monkeypatch.setattr(cli, "VoiceApps", lambda key: self.fake.client())
 
         def phones(user, password):
-            assert (user, password) == (REMOTE_USER, REMOTE_SECRET)
+            assert (user, password) == self.expected
             made = FakePhones()
             made.sent = self.sent
             made.answer = self.phone_answer
             return made
 
         self.phone_answer = None
+        self.expected = (REMOTE_USER, REMOTE_SECRET)  # what may go to the phones
         monkeypatch.setattr(cli, "PhoneClient", phones)
 
     def run(self, *argv):
@@ -188,7 +189,9 @@ def commands(tmp_path, monkeypatch, capsys):
 
 
 def test_check_tests_the_login_then_cucm_then_the_phones(commands):
-    commands.fake.list_problems = {"addresses": "cucm-sub2 did not answer"}
+    status, out, _ = commands.run("check")
+    assert status == 0 and "Addresses      1 of the 2 desk phones registered\n" in out and "WARNING" not in out
+    commands.fake.list_problems = {"addresses": "cucm-sub2 did not answer"}  # the others did
     status, out, _ = commands.run("check")
     assert status == 0
     assert f"Login          voice-apps answers on {SOCKET}: CUCM publisher {PUBLISHER}, time zone Europe/Paris\n" in out
@@ -196,11 +199,64 @@ def test_check_tests_the_login_then_cucm_then_the_phones(commands):
     assert (f"Account        {REMOTE_USER} (System > Remote Control Settings): an application user, 1 desk phone(s) among "
             "its Controlled Devices\n") in out
     assert "Phones         2 desk phone(s) in CUCM, 1 controlled by the remote control account, as voice-apps" in out
-    assert "Addresses      0 of the 2 desk phones registered\n" in out
+    assert "Addresses      1 of the 2 desk phones registered\n" in out
     assert "WARNING: where the phones are registered: cucm-sub2 did not answer" in out and "Database " in out
-    commands.fake.list_problems = {}
+
+
+def test_check_fails_when_nobody_can_say_where_the_phones_are(commands, monkeypatch):
+    """No screen and no key works then."""
+    commands.fake.list_problems = {"addresses": "HTTP 403: the account lacks a role"}
     status, out, _ = commands.run("check")
-    assert status == 0 and "Addresses      1 of the 2 desk phones registered\n" in out and "WARNING" not in out
+    assert status == 1 and "Addresses " not in out
+    assert "Phones         where the phones are registered: HTTP 403: the account lacks a role\n" in out
+    commands.fake.list_problems = {}
+    answers = ["", "", "timeout"]  # CUCM is silent: the reason comes with a later answer
+
+    async def locate(self, names, max_age, wait=4.0):
+        return answers.pop(0)
+
+    monkeypatch.setattr(cli.CommonPhones, "locate", locate)
+    monkeypatch.setattr(cli, "READ_SECONDS", 0)
+    status, out, _ = commands.run("check")
+    assert status == 1 and "Phones         where the phones are registered: timeout\n" in out and answers == []
+
+
+def test_a_phone_that_cucm_said_nothing_of_is_not_said_to_be_down(commands, tmp_path):
+    """With thousands of phones, Voice Apps has not asked about all of them yet; or a CUCM server says nothing."""
+    del commands.fake.addresses[PHONE]
+    status, out, _ = commands.run("check")
+    assert status == 0 and "Addresses      0 of the 2 desk phones registered\n" in out
+    assert "WARNING: CUCM did not say where 1 of these phones are registered: try again in a minute" in out
+    status, out, _ = commands.run("phones")
+    assert status == 0 and re.search(rf"{PHONE} +Cisco 8845 +not known now +controlled ", out)
+    assert re.search(r"SEP00AA00000002 .*no registration known ", out) and "WARNING: CUCM did not say where 1 of" in out
+    status, _, err = commands.run("screenshot", PHONE, str(tmp_path / "x.png"))
+    assert status == 1 and f"error: PRC does not know where {PHONE} is registered: nothing is sent to it (" in err
+    assert "not registered with CUCM" not in err and commands.sent == []
+
+
+def test_a_command_says_how_old_the_phones_are_when_cucm_is_silent(commands, monkeypatch):
+    clock, real, answers = Clock(monkeypatch), cli.CommonPhones.read, []
+    assert "WARNING" not in commands.run("phones")[1]
+    clock.ahead += 3 * 3600
+    commands.fake.list_problems = dict.fromkeys(commands.fake.lists, "silent")  # the lists stay as they were
+
+    async def read(self, max_age, wait=4.0):
+        await real(self, max_age, wait)
+        clock.ahead += wait
+        return answers.pop(0) if answers else ""
+
+    async def sleep(seconds):
+        pass
+
+    monkeypatch.setattr(cli.CommonPhones, "read", read)
+    monkeypatch.setattr(cli, "asyncio", type("asyncio", (), {"sleep": staticmethod(sleep), "run": staticmethod(asyncio.run)}))
+    answers += ["", "timeout"]
+    status, out, _ = commands.run("phones")
+    assert status == 0 and "2 of 2" in out and answers == []
+    assert "WARNING: the phones could not be read again in CUCM: timeout" in out
+    status, out, _ = commands.run("phones")  # it never says why
+    assert status == 0 and re.search(r"WARNING: CUCM did not answer in time: the phones are as they were read 18\d minute", out)
 
 
 def test_check_tells_what_voice_apps_and_cucm_do_each_on_its_own(commands):
@@ -329,6 +385,89 @@ def test_screenshot_saves_the_screen(commands, tmp_path):
     commands.fake.list_problems = {"addresses": ""}
     status, _, err = commands.run("screenshot", PHONE, str(target))
     assert status == 1 and f"error: {PHONE} is not registered with CUCM\n" in err and len(commands.sent) == 1
+
+
+def test_screenshot_asks_cucm_itself_about_the_account(commands, tmp_path):
+    """The lists of Voice Apps may be old, and they do not show that an account is of both kinds."""
+    target, answers = str(tmp_path / "x.png"), commands.cucm.axl.answers
+    answers["FROM enduser eu"] = [{"pk": "2", "userid": REMOTE_USER, "status": "1"}]
+    status, _, err = commands.run("screenshot", PHONE, target)
+    assert status == 1 and "is both an application user and an end user" in err
+    answers["FROM enduser eu"], answers["FROM applicationuserdevicemap"] = [], [{"devicename": "SEP00AA00000009"}]
+    status, _, err = commands.run("screenshot", PHONE, target)
+    assert status == 1 and f"error: the remote control account does not control {PHONE}\n" in err
+    commands.cucm.axl.fail = soap.CucmFault("not now")
+    status, _, err = commands.run("screenshot", PHONE, target)
+    assert status == 2 and "error: " in err and commands.sent == []
+
+
+def test_screenshot_sends_what_is_saved_when_cucm_has_answered(commands, tmp_path, monkeypatch):
+    """CUCM may take half a minute. The old password would be refused; and the one of another account must not go to a
+    phone that this one controls."""
+    target, real, meanwhile = str(tmp_path / "x.png"), cli.read_account, []
+
+    async def read_account(*args):
+        said = await real(*args)
+        commands.store.set_settings(*meanwhile)
+        return said
+
+    monkeypatch.setattr(cli, "read_account", read_account)
+    commands.expected = (REMOTE_USER, "Renewed-1!")
+    meanwhile[:] = {}, None, {"remote_password": "Renewed-1!"}
+    status, _, err = commands.run("screenshot", PHONE, target)
+    assert status == 0 and len(commands.sent) == 1, err
+    meanwhile[:] = {"phones.control_user": "another"}, None, {"remote_password": "Another-1!"}
+    status, _, err = commands.run("screenshot", PHONE, target)
+    assert status == 1 and "error: the remote control account was changed meanwhile: nothing was sent. Try again\n" in err
+    commands.store.set_settings({"phones.control_user": REMOTE_USER})
+    meanwhile[:] = {"phones.control_user": None}, None, None
+    status, _, err = commands.run("screenshot", PHONE, target)
+    assert status == 1 and "error: Remote control is not set up" in err and len(commands.sent) == 1
+
+
+def test_a_command_does_not_help_cucm_to_lock_the_account_of_voice_apps(commands, tmp_path):
+    target = str(tmp_path / "x.png")
+    commands.cucm.axl.fail = soap.CucmAuthError("HTTP 401")
+    for command in (["check"], ["screenshot", PHONE, target]):
+        said = " ".join(commands.run(*command)[1:])
+        assert "Each run of this command sends it once more: do not repeat it meanwhile" in said and "35 minutes" not in said
+    commands.fake.list_problems = dict.fromkeys(commands.fake.lists, "HTTP 401 (voice-apps-api)")  # Voice Apps was refused too
+    asked = []
+    commands.cucm.axl.fail, commands.cucm.axl.sql_all = None, lambda *a, **k: asked.append(a)
+    status, _, err = commands.run("screenshot", PHONE, target)
+    assert status == 1 and asked == [] == commands.sent
+    assert "HTTP 401 (voice-apps-api). CUCM is not asked again, so that it does not lock the account\n" in err
+
+
+def test_a_command_says_how_old_the_registrations_are_when_cucm_is_silent(commands, monkeypatch):
+    clock, waits = Clock(monkeypatch), [0, 15]
+    real = cli.CommonPhones.locate
+
+    async def locate(self, names, max_age, wait=4.0):
+        waited = waits.pop(0)
+        if waited:  # Voice Apps gives what it knew, and no reason yet
+            commands.fake.list_problems = {"addresses": "asking"}
+        await real(self, names, max_age, wait)
+        clock.ahead += waited
+        return ""
+
+    monkeypatch.setattr(cli.CommonPhones, "locate", locate)
+    assert "WARNING" not in commands.run("check")[1]
+    clock.ahead += 10 * 60
+    status, out, _ = commands.run("check")
+    assert status == 0 and "Addresses      1 of the 2 desk phones registered\n" in out
+    assert "WARNING: CUCM did not answer in time: where the phones are registered is as it was 10 minute(s) ago" in out
+
+
+def test_screenshot_says_what_is_wrong_with_the_phone(commands, tmp_path):
+    target = str(tmp_path / "x.png")
+    commands.fake.addresses[PHONE]["ips"] = []
+    status, _, err = commands.run("screenshot", PHONE, target)
+    assert status == 1 and f"error: {PHONE} is registered without an IP address\n" in err
+    commands.fake.list_problems = {"lines": "HTTP 503"}
+    status, _, err = commands.run("screenshot", "SEP00AA00000009", target)  # perhaps just added
+    assert status == 1 and "error: SEP00AA00000009 is not a desk phone of CUCM" in err
+    assert "WARNING: the phones could not be read again in CUCM: HTTP 503" in err and commands.sent == []
 
 
 def test_screenshot_sends_nothing_after_a_refusal(commands, tmp_path):

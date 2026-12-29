@@ -39,7 +39,7 @@ from voiceprc.cucm.phones import (
 LISTS = ("phones", "lines", "users", "app_users", "people")
 ADDRESS_MAX_AGE = 15 * 60  # seconds: an older address is not used, the phone may have moved since
 NAMES_PER_QUESTION = 1000  # what one question of Voice Apps to CUCM names at most
-MOST_NAMES = 3600  # what Voice Apps takes in one request; None: every phone
+MOST_NAMES = 3600  # what Voice Apps takes in one request
 WAIT_SECONDS = 4.0  # a page waits for CUCM this long at most, then shows what is known
 
 
@@ -100,10 +100,14 @@ class CommonPhones:
 
     async def locate(self, names: Iterable[str], max_age: float, wait: float = WAIT_SECONDS) -> str:
         """Where these phones are registered, asked of CUCM first when it is known for longer than `max_age` seconds.
-        Returns the problem, as read(). Raises Unavailable or Refused."""
-        names = list(names)
-        await self.lists.addresses(names if len(names) <= MOST_NAMES else None, max_age, wait=wait)
-        return self.lists.problems.get("addresses", "")
+        Returns the problem, as read(). Raises Unavailable or Refused. Always by their names: without them, Voice Apps
+        would ask about every device of CUCM, and Jabber would use up the few questions that it may ask."""
+        names, until, problems = list(names), time.monotonic() + wait, []
+        for first in range(0, len(names), MOST_NAMES):
+            left = max(0.0, until - time.monotonic()) if first else wait
+            await self.lists.addresses(names[first:first + MOST_NAMES], max_age, wait=left)
+            problems.append(self.lists.problems.get("addresses", ""))
+        return "; ".join(dict.fromkeys(filter(None, problems)))
 
     def address_age(self, name: str) -> float | None:
         """Seconds since CUCM was asked where this phone is; None: never."""

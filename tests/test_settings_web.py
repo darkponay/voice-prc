@@ -24,7 +24,7 @@ from voiceprc.remote import LIMIT, RemoteError
 from voiceprc.server import NO_PASSWORD, REMOTE_PASSWORD, create_app
 from voiceprc.web import settings
 from voiceprc.web.views import AdminViews
-from tests.fakecucm import API_PASSWORD, API_USER, Axl, FakeCucm, make_state
+from tests.fakecucm import API_PASSWORD, API_USER, Axl, FakeCucm, fill, make_state
 from tests.test_remote import FakePhones
 from tests.test_web import BASE, LOGIN, ORIGIN, browser, csrf_of, login
 
@@ -325,6 +325,8 @@ def test_the_remote_account_is_tested_as_the_phones_check_it_then_saved_and_used
     assert re.search(r"Set on \S+ \S+ \S+ by bjones\. Leave both fields empty to keep it\.",
                      page.groups["Remote Control Account Information"].text)
     # At once: the next key goes with it.
+    fill(site.fake, PHONE, controlled=[PHONE])
+    asyncio.run(site.state.look_up(PHONE))
     assert [p[:2] for p in site.phones] == [(REMOTE_USER, REMOTE_SECRET)] and site.state.remote.user == REMOTE_USER
     asyncio.run(site.state.remote.execute(PHONE, "192.0.2.50", ["Key:Soft1"], who="bjones"))
     assert site.phones[0][2].sent == [("execute", "192.0.2.50", ("Key:Soft1",))]
@@ -443,6 +445,8 @@ def test_an_accepted_test_ends_the_count_and_the_pause_of_the_phones(site):
     """The account was locked, then unlocked in CUCM: "Test Account" shows it, and the phones are used again."""
     assert remote(site).status == [("info", texts.UPDATED)]
     service, phones = site.state.remote, site.phones[0][2]
+    fill(site.fake, PHONE, controlled=[PHONE])
+    asyncio.run(site.state.look_up(PHONE))
     phones.answer = PhoneRefused("HTTP 401")
     with pytest.raises(RemoteError):
         asyncio.run(service.screenshot(PHONE, "192.0.2.50"))

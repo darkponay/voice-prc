@@ -36,10 +36,10 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse
 from starlette.routing import Route
 
-from voiceprc.config import Config
+from voiceprc.config import Config, ConfigError
 from voiceprc.config import parse as parse_settings
 from voiceprc.cucm.clients import BAD_CERTIFICATE, CucmClients, CucmNotSet, Guards, connection, digest, missing
-from voiceprc.cucm.common import NAMES_PER_QUESTION, WAIT_SECONDS, CommonPhones
+from voiceprc.cucm.common import ADDRESS_MAX_AGE, NAMES_PER_QUESTION, WAIT_SECONDS, CommonPhones
 from voiceprc.cucm.explain import explain
 from voiceprc.cucm.phones import Account, Inventory, Registration, account_problem, read_account
 from voiceprc.inuse import InUse
@@ -86,7 +86,16 @@ def kept_settings(store: Store) -> Settings:
         return Settings()
 
 
-def remote_account(cfg: Config, store: Store, shared: Settings) -> tuple[str, str, str]:
+def saved_settings(cfg: Config, store: Store, shared: Settings) -> tuple[Config, tuple[str, str, str]]:
+    """`cfg` with the settings of the config page as saved now, and its remote_account(): read together, else the password
+    of one account could go to the phones of another."""
+    saved, password = store.settings_and_secret(REMOTE_PASSWORD)
+    fresh = parse_settings({}, cfg.path, saved)
+    cfg = replace(cfg, phones=fresh.phones, origins=fresh.origins)
+    return cfg, remote_account(cfg, password, shared)
+
+
+def remote_account(cfg: Config, password: str | None, shared: Settings) -> tuple[str, str, str]:
     """The remote control account and its password, or ("", "", why nothing may be sent to the phones)."""
     user = cfg.phones.control_user
     if not user:
@@ -95,7 +104,6 @@ def remote_account(cfg: Config, store: Store, shared: Settings) -> tuple[str, st
         return "", "", UNKNOWN_ACCOUNT
     if user.casefold() == shared.api_user.casefold():
         return "", "", SAME_ACCOUNT.format(user=user)
-    password = store.secret(REMOTE_PASSWORD)
     return (user, password, "") if password else ("", "", NO_PASSWORD)
 
 
@@ -119,10 +127,11 @@ class State:
         phones: Callable[[str, str], PhoneClient] = PhoneClient,
     ) -> None:
         """`clients`, `phones`: what makes the clients of CUCM and of the phones (for tests)."""
-        self.cfg = cfg  # its page settings as saved now: see apply_settings
         self.store = store
         self.apps = apps
         self.shared = kept_settings(store)
+        # Its page settings are the ones in use: another one with each saved change (apply_settings).
+        self.cfg, (user, password, why) = saved_settings(cfg, store, self.shared)
         self._make_clients = clients
         self._make_phones = phones
         self._changing = asyncio.Lock()  # one change of settings at a time
@@ -130,14 +139,14 @@ class State:
         self._guards = Guards()
         self.cucm, self.cucm_missing = self._new_clients()
         self._connection = connection(self.shared) if self.shared.version else None  # what it is made of
-        user, password, why = remote_account(cfg, store, self.shared)
         self._remote_key = digest(user, password)
         self.remote = Remote(self._make_phones(user, password) if user else None, why=why, book=FailureBook(store),
-                             still_controls=self.still_controls)
+                             still_controls=self.still_controls, may_send=self.may_send)
         self.common = CommonPhones(apps)  # what Voice Apps reads in CUCM
         self.inventory: Inventory | None = None  # made of it (_build); None: not read yet
         self._said: dict[str, Account] = {}  # what CUCM itself said of a remote control account, by its user ID
         self.trouble: dict[str, str] = {}  # "phones", "addresses" -> why they are not read now ("": they are)
+        self._told_at: dict[str, float] = {}  # and since when that is known (time.monotonic())
         self._reading = asyncio.Lock()  # one reading of the lists at a time
         self._wake = asyncio.Event()  # keep_phones: the settings changed
         # By phone ("": all of them; None: the lists), when asking gave nothing younger (time.monotonic()).
@@ -160,45 +169,62 @@ class State:
         """voice-apps' settings, at the start and each time they change. It is called again after an error: the
         same settings a second time change nothing."""
         async with self._changing:
-            old, self.shared = self.shared, settings
+            cfg, account = await asyncio.to_thread(self._saved_or_in_use, settings)
+            # Nothing is awaited from here until both clients are the new ones: no request sees a part of the change.
+            old, self.shared, self.cfg = self.shared, settings, cfg
             if settings.publisher.casefold() != old.publisher.casefold():  # nothing of it is true of another CUCM
                 self._said.clear()
                 self.trouble.clear()
             self._missed.clear()
             self._build()
             self._wake.set()
-            if connection(settings) != self._connection:
-                await self._replace_clients()
+            before = self._replace_clients() if connection(settings) != self._connection else None
             # voice-apps' account may be the remote control account now, or no longer.
-            await self._replace_remote()
+            await self._replace_remote(*account)
+            if before is not None:
+                await before.retire()
             await asyncio.to_thread(self.store.keep_shared_settings, settings.dump())
         log.info("voice-apps' settings: CUCM publisher %s, account %s, time zone %s", settings.publisher or "not set yet",
                  settings.api_user or "none", settings.timezone or "the server's")
 
-    async def _replace_clients(self) -> None:
-        """A new client of CUCM, in one step for all who use it; the reads in progress end with the old one."""
+    def _saved_or_in_use(self, shared: Settings) -> tuple[Config, tuple[str, str, str]]:
+        """saved_settings(). If somebody changed them in the database by hand, and they cannot be used, the ones in use
+        stay: a change of voice-apps' settings is taken all the same."""
+        try:
+            return saved_settings(self.cfg, self.store, shared)
+        except ConfigError as exc:
+            log.warning("the saved settings do not give a valid configuration (%s): the ones in use stay", exc)
+        saved, password = self.store.settings_and_secret(REMOTE_PASSWORD)
+        same = saved.get("phones.control_user", "") == self.cfg.phones.control_user  # else it is another account's
+        return self.cfg, remote_account(self.cfg, password if same else None, shared)
+
+    def _replace_clients(self) -> InUse[CucmClients] | None:
+        """A new client of CUCM, in one step for all who use it. Returns the old one, to retire: the reads in progress end
+        with it."""
         old, (self.cucm, self.cucm_missing) = self.cucm, self._new_clients()
         self._connection = connection(self.shared)
-        if old is not None:
-            await old.retire()
+        return old
 
     async def apply_settings(self) -> None:
         """The settings saved on the config page, at once. Raises ConfigError, StoreError or sqlite3.Error: the
         ones before then stay."""
         async with self._changing:
-            fresh = parse_settings({}, self.cfg.path, await asyncio.to_thread(self.store.settings))
-            self.cfg = replace(self.cfg, phones=fresh.phones, origins=fresh.origins)
+            cfg, account = await asyncio.to_thread(saved_settings, self.cfg, self.store, self.shared)
+            # Nothing is awaited from here until the client is the new account's: else the phones that the new account
+            # controls could receive the password of the old one.
+            self.cfg = cfg
             self._build()  # which phones this account controls: the page has just asked CUCM (told)
-            await self._replace_remote()
+            await self._replace_remote(*account)
 
-    async def _replace_remote(self) -> None:
-        """The phones' client, with the remote control account and its password as saved now."""
-        user, password, why = await asyncio.to_thread(remote_account, self.cfg, self.store, self.shared)
+    async def _replace_remote(self, user: str, password: str, why: str) -> None:
+        """The phones' client, with this account (remote_account), in one step: it is replaced before anything is
+        awaited."""
         key = digest(user, password)
         if key == self._remote_key and why == self.remote.why:
             return
-        await self.remote.use(self._make_phones(user, password) if user else None, why)
+        client = self._make_phones(user, password) if user else None
         self._remote_key = key
+        await self.remote.use(client, why)
         if why:
             log.warning("remote control is off: %s", why)
         else:
@@ -275,6 +301,13 @@ class State:
         said = await self.ask_account()
         return None if said is None else said.controls(phone)
 
+    def may_send(self, phone: str, ip: str, user: str) -> bool:
+        """Just before a request goes to a phone (remote.Remote): does this account still control it, as far as is known
+        now, and is it still at this address, for the CUCM of the settings?"""
+        inventory, reg = self.inventory, self.registration(phone)
+        return (inventory is not None and inventory.controls(phone) and inventory.account.casefold() == user.casefold()
+                and reg is not None and reg.registered and ip in reg.ips)
+
     async def recheck_account(self) -> None:
         """An account that CUCM said cannot be used: is it so still? Asked once per PAGE_AGE at most, whatever CUCM
         answers."""
@@ -289,9 +322,11 @@ class State:
 
     async def reload_phones(self, max_age: float) -> None:
         """The lists, no older than `max_age` seconds if CUCM answers in time. Errors keep the old ones."""
+        if self._nothing_to_read(max_age):  # before the turn: a key does not wait for what another page reads
+            return
         async with self._reading:
-            age, publisher = self.phones_age(), self.shared.publisher
-            if not publisher or (age is not None and age <= max_age) or self._missed_lately(None):
+            publisher = self.shared.publisher
+            if self._nothing_to_read(max_age):  # read meanwhile
                 return
             try:
                 problem = await self.common.read(max_age)
@@ -305,11 +340,16 @@ class State:
                 age = self.phones_age()
                 self._miss(None, age is None or age > max_age)
 
+    def _nothing_to_read(self, max_age: float) -> bool:
+        age = self.phones_age()
+        return not self.shared.publisher or (age is not None and age <= max_age) or self._missed_lately(None)
+
     async def locate(self, name: str = "") -> None:
         """Where this phone is registered ("": where every phone is), asked again when it is not known since a moment."""
         inventory, publisher = self.inventory, self.shared.publisher
         names = [name] if name else [phone.name for phone in inventory.phones.values()] if inventory is not None else []
-        max_age = ADDRESS_AGE * math.ceil(len(names) / NAMES_PER_QUESTION)
+        # Well before an address is too old to be used, even with more phones than CUCM may be asked about by then.
+        max_age = min(ADDRESS_AGE * math.ceil(len(names) / NAMES_PER_QUESTION), ADDRESS_MAX_AGE / 2)
 
         def old() -> bool:
             return any(age is None or age > max_age for age in map(self.common.address_age, names))
@@ -365,6 +405,9 @@ class State:
             return "".join(c for c in text if not c.isdigit())
 
         before, self.trouble[what] = self.trouble.get(what, ""), problem
+        self._told_at[what] = time.monotonic()
+        if what == "phones" and problem and not before:
+            self._wake.set()  # keep_phones asks again soon, whoever met the problem
         if kind(problem) != kind(before):
             if problem:
                 log.warning("%s: not read in CUCM: %s", what, problem)
@@ -388,12 +431,16 @@ class State:
             group.create_task(self.keep_phones())
 
     async def keep_phones(self) -> None:
-        """The phones, ready for the first page that is opened: read again every REST_AGE, and at once when the settings
-        changed."""
+        """The phones, ready for the first page that is opened: read again every REST_AGE, at once when the settings
+        changed, and after RETRY_SECONDS when they could not be read: a page may have asked for younger ones than REST_AGE,
+        and goes on saying why it has not got them."""
         while True:
             self._wake.clear()
+            max_age = REST_AGE
+            if self.trouble.get("phones"):  # younger than the oldest list, the one that fails: not all of them again
+                max_age = max(NEW_AGE, min(REST_AGE, (self.phones_age() or REST_AGE) - 1))
             try:
-                await self.refresh(REST_AGE)
+                await self.refresh(max_age)
             except Exception:
                 log.exception("phones: reading them failed")
             age = self.phones_age()
@@ -417,6 +464,11 @@ class State:
         def minutes(left: float | None) -> int | None:
             return max(1, round(left / 60)) if left else None
 
+        # The addresses are asked for only when a page needs them: an old problem says nothing of now.
+        now = time.monotonic()
+        problems = {what: problem for what, problem in self.trouble.items()
+                    if problem and (what == "phones" or now - self._told_at.get(what, now) <= ADDRESS_MAX_AGE)}
+
         return {
             "ready": answering is True and self.cucm is not None and self.inventory is not None,
             "login (voice-apps)": "not asked yet" if answering is None else "answers" if answering else "does not answer",
@@ -425,8 +477,8 @@ class State:
             "phones": None if self.inventory is None else len(self.inventory.phones),
             "phones controlled": None if self.inventory is None else self.inventory.controlled_phones,
             "remote control paused (CUCM refused the account, minutes left)": minutes(paused),
-            "read by voice-apps": self.common.lists.health(),
-            "problems": {what: problem for what, problem in self.trouble.items() if problem},
+            "read by voice-apps": {what: said for what, said in self.common.lists.health().items() if what != "problems"},
+            "problems": problems,
         }
 
 

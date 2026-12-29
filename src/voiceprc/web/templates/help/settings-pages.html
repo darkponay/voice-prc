@@ -30,11 +30,14 @@ control account with it. Besides what the other applications need, that account 
 <p>When one is missing, Device > <a href="{{ help_url }}/phones">Phone</a> says what cannot be read.</p>
 
 <h3>When CUCM refuses the account's password</h3>
-<p>If the account is locked or its password changed in CUCM, PRC asks CUCM nothing more, says on every page when it may
-ask again, and tries once every 35 minutes at most, longer than CUCM's lockout (30 minutes with its Default Credential
-Policy). Voice Apps, which reads the phones with the same account, waits too. The phones already read stay on the pages.
-Their screens and keys still work for 15 minutes, then stop until CUCM says again where the phones are. After a password
-change, save the new password on Voice Apps Administration: PRC then uses it within 30 seconds.</p>
+<p>If the account is locked or its password changed in CUCM, Device > <a href="{{ help_url }}/phones">Phone</a> says that
+the phones cannot be read. The phones already read stay on the pages. The screen and the keys of a phone stop 15 minutes
+after CUCM last said where it is, which PRC asks only when a page needs it. Voice Apps, which reads the phones, waits
+before it tries again.</p>
+<p>PRC itself uses this account only to check the remote control account. When CUCM refuses it to PRC, PRC asks CUCM
+nothing more, says on every page when it may ask again, and tries once every 35 minutes at most, longer than CUCM's
+lockout (30 minutes with its Default Credential Policy).</p>
+<p>After a password change, save the new password on Voice Apps Administration: PRC then uses it within 30 seconds.</p>
 
 <h3>Related Topics</h3>
 <ul>

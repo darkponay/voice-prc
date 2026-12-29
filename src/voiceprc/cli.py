@@ -29,7 +29,7 @@ from collections import Counter
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any
+from typing import Any, TextIO
 
 import httpx
 from voiceapps_client import Refused, Settings, Unavailable, VoiceApps
@@ -46,7 +46,7 @@ from voiceprc.config import (
 )
 from voiceprc.cucm.clients import BAD_CERTIFICATE, CucmClients, CucmNotSet, missing
 from voiceprc.cucm.common import CommonPhones
-from voiceprc.cucm.explain import ACCOUNT, CONNECTION, explain
+from voiceprc.cucm.explain import ACCOUNT, COMMAND_SENDS, CONNECTION, explain
 from voiceprc.cucm.phones import KINDS, Account, Inventory, Registration, account_problem, read_account
 from voiceprc.cucm.soap import AuthGuard, CucmError
 from voiceprc.phone.client import PhoneClient
@@ -62,6 +62,7 @@ from voiceprc.server import (
     create_app,
     kept_settings,
     remote_account,
+    saved_settings,
 )
 from voiceprc.store import Store, StoreError
 
@@ -214,7 +215,8 @@ class Context:
             return await read_account(cucm.axl, self.cfg.phones.control_user, cucm.publisher)
 
     async def inventory(self) -> Inventory:
-        """The desk phones and what the remote control account controls, as voice-apps reads them in CUCM."""
+        """The desk phones and what the remote control account controls, as voice-apps reads them in CUCM. A warning says
+        it when they could not be read again just now."""
         shared = await self.shared()
         if not shared.publisher:
             raise CucmNotSet(missing(shared))
@@ -225,23 +227,42 @@ class Context:
             with _given():
                 problem = await self._common.read(NEW_AGE, wait=READ_SECONDS)
             inventory = self._common.inventory(shared.publisher, self.cfg.phones.control_user, None)
-            if inventory is not None:
+            over, age = time.monotonic() >= give_up, self._common.age() or 0.0
+            late = age > NEW_AGE + READ_SECONDS  # CUCM did not answer yet: the next answer has them, or says why not
+            if inventory is not None and (problem or over or not late):
                 if problem:
                     self.warnings.append(f"the phones could not be read again in CUCM: {problem}")
+                elif late:
+                    self.warnings.append("CUCM did not answer in time: the phones are as they were read "
+                                         f"{round(age / 60)} minute(s) ago")
                 return inventory
-            if problem or time.monotonic() >= give_up:
+            if problem or over:
                 raise CucmProblem(f"voice-apps has not read the phones in CUCM yet: {problem or 'try again in a moment'}")
             await asyncio.sleep(1)
 
     async def registrations(self, names: list[str]) -> dict[str, Registration]:
-        """Where these phones are registered, by name; without the ones that nobody knows of. After inventory()."""
-        with _given():
-            problem = await self._common.locate(names, ADDRESS_AGE, wait=READ_SECONDS)
+        """Where these phones are registered, by name (status "": CUCM knows of no registration). Without the ones that CUCM
+        said nothing of, which a warning counts: they may be registered. After inventory()."""
+        publisher, give_up = (await self.shared()).publisher, time.monotonic() + FIRST_READ_SECONDS
+        while True:
+            started = time.monotonic()
+            with _given():
+                problem = await self._common.locate(names, ADDRESS_AGE, wait=READ_SECONDS)
+            known = {name: reg for name in names if (reg := self._common.registration(name, publisher)) is not None}
+            in_vain = time.monotonic() - started >= READ_SECONDS  # CUCM did not answer yet: the next answer says why
+            if known or problem or not in_vain or time.monotonic() >= give_up:
+                break
+        oldest = max((self._common.address_age(name) for name in known), default=0.0)
         if problem:
             self.warnings.append(f"where the phones are registered: {problem}")
-        publisher = (await self.shared()).publisher
-        found = {name: self._common.registration(name, publisher) for name in names}
-        return {name: reg for name, reg in found.items() if reg is not None}
+        elif in_vain and oldest > ADDRESS_AGE + READ_SECONDS:
+            self.warnings.append("CUCM did not answer in time: where the phones are registered is as it was "
+                                 f"{round(oldest / 60)} minute(s) ago")
+        elif len(known) < len(names):
+            self.warnings.append(f"CUCM did not say where {len(names) - len(known)} of these phones are registered: try again "
+                                 "in a minute (a phone may stay so when it was not connected since CUCM started, or when its "
+                                 "CUCM server does not answer)")
+        return known
 
     async def aclose(self) -> None:
         for client in (self._apps, self._cucm):
@@ -257,7 +278,8 @@ def _said(cucm: CucmClients, doing: str) -> Iterator[None]:
     try:
         yield
     except (CucmError, httpx.HTTPError, httpx.InvalidURL) as exc:
-        raise CucmProblem(explain(exc, doing, host=cucm.publisher, user=cucm.user, version=cucm.version)) from exc
+        raise CucmProblem(explain(exc, doing, host=cucm.publisher, user=cucm.user, version=cucm.version,
+                                  again=COMMAND_SENDS)) from exc
 
 
 @contextmanager
@@ -271,9 +293,9 @@ def _given() -> Iterator[None]:
         raise CucmProblem(NOT_GIVEN.format(reason=exc)) from exc
 
 
-def _warn(ctx: Context, indent: str = "") -> None:
+def _warn(ctx: Context, indent: str = "", file: TextIO | None = None) -> None:
     for warning in ctx.warnings:
-        print(f"{indent}WARNING: {warning}")
+        print(f"{indent}WARNING: {warning}", file=file)
     ctx.warnings.clear()
 
 
@@ -350,7 +372,7 @@ async def _check_account(cfg: Config, ctx: Context) -> None:
               "among its Controlled Devices")
     else:
         print(f"Account        {account.user or 'none'} ({REMOTE_MENU})")
-    problem = account_off(remote_account(cfg, ctx.store, await ctx.shared())[2], account)
+    problem = account_off(remote_account(cfg, ctx.store.secret(REMOTE_PASSWORD), await ctx.shared())[2], account)
     if problem:
         print(f"               WARNING: {problem}")
 
@@ -362,6 +384,8 @@ async def _check_phones(cfg: Config, ctx: Context) -> None:
           "remote control account, as voice-apps reads them")
     if inventory.phones:
         found = await ctx.registrations([phone.name for phone in inventory.phones.values()])
+        if not found:  # no phone can be reached
+            raise CucmProblem("; ".join(ctx.warnings))
         print(f"Addresses      {sum(1 for reg in found.values() if reg.registered)} of the {len(inventory.phones)} desk phones "
               "registered")
     _warn(ctx, " " * 15)
@@ -378,7 +402,8 @@ async def cmd_phones(cfg: Config, args: argparse.Namespace, ctx: Context) -> int
     found = await ctx.registrations([phone.name for phone in phones]) if phones else {}
     for phone in phones:
         reg = found.get(phone.name)
-        where = f"{reg.status} {', '.join(reg.ips) or '-'}" if reg is not None and reg.status else "no registration known"
+        where = ("not known now" if reg is None else "no registration known" if not reg.status
+                 else f"{reg.status} {', '.join(reg.ips) or '-'}")
         control = "controlled" if inventory.controls(phone.name) else "NOT controlled"
         print(f"{phone.name:<16} {phone.model:<24} {where:<34} {control:<15} {phone.numbers or '-'}  {phone.description}")
     print(f"{len(phones)} of {len(inventory.phones)} desk phone(s); remote control account: "
@@ -391,25 +416,44 @@ async def cmd_phones(cfg: Config, args: argparse.Namespace, ctx: Context) -> int
 
 
 async def cmd_screenshot(cfg: Config, args: argparse.Namespace, ctx: Context) -> int:
-    """The phone's screen, saved as a PNG: what the Remote Control page shows, through the same
-    checks (a desk phone the remote control account controls, registered)."""
-    inventory = await ctx.inventory()
-    phone = inventory.get(args.device)
+    """The phone's screen, saved as a PNG: what the Remote Control page shows, through the same checks (a desk phone,
+    registered, that the remote control account controls). CUCM itself is asked about the account each time: this command
+    knows nothing of what it said to the service."""
+    phone = (await ctx.inventory()).get(args.device)
     if phone is None:
+        _warn(ctx, file=sys.stderr)
         print(f"error: {args.device} is not a desk phone of CUCM", file=sys.stderr)
         return 1
-    if not inventory.controls(phone.name):
-        print(f"error: {account_problem(inventory) or f'the remote control account does not control {phone.name}'}",
+    shared = await ctx.shared()
+    why = remote_account(cfg, ctx.store.secret(REMOTE_PASSWORD), shared)[2]
+    if why:
+        print(f"error: {why}", file=sys.stderr)
+        return 1
+    # CUCM has just refused the account of Voice Apps, which waits before it sends its password again: so does PRC.
+    if any("HTTP 401" in warning for warning in ctx.warnings):
+        print(f"error: {'; '.join(ctx.warnings).rstrip('.')}. CUCM is not asked again, so that it does not lock the account",
+              file=sys.stderr)
+        return 1
+    ctx.warnings.clear()  # who controls the phone is asked of CUCM now
+    account = await ctx.account()
+    if not account.controls(phone.name):
+        print(f"error: {account_problem(account) or f'the remote control account does not control {phone.name}'}",
               file=sys.stderr)
         return 1
     reg = (await ctx.registrations([phone.name])).get(phone.name)
-    if reg is None or not reg.registered or not reg.ips:
-        why = "; ".join(ctx.warnings)
-        print(f"error: {phone.name} is not registered with CUCM{f' ({why})' if why else ''}", file=sys.stderr)
+    if reg is None:
+        print(f"error: PRC does not know where {phone.name} is registered: nothing is sent to it "
+              f"({'; '.join(ctx.warnings)})", file=sys.stderr)
         return 1
-    user, password, why = remote_account(cfg, ctx.store, await ctx.shared())
-    if why:
-        print(f"error: {why}", file=sys.stderr)
+    if not reg.registered or not reg.ips:
+        print(f"error: {phone.name} is {'registered without an IP address' if reg.registered else 'not registered with CUCM'}",
+              file=sys.stderr)
+        return 1
+    # As saved now: CUCM took its time, and another password, or another account, may have been saved meanwhile.
+    user, password, why = saved_settings(cfg, ctx.store, shared)[1]
+    if why or user.casefold() != account.user.casefold():
+        print(f"error: {why or 'the remote control account was changed meanwhile: nothing was sent. Try again'}",
+              file=sys.stderr)
         return 1
     remote = Remote(PhoneClient(user, password), book=FailureBook(ctx.store))  # counted with the service's refusals
     try:

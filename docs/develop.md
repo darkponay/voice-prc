@@ -101,10 +101,11 @@ it then takes the default answers.
 
 ## Not tested
 
-PRC was written from Cisco's documents, and tested with a CUCM and phones played by the tests. To check with real ones:
+PRC was written from Cisco's documents, and tested with a CUCM and phones played by the tests. On a real Cisco 7975, the
+screen shows and the keys work. To check with real ones:
 
-- **The screen of each model**: which picture it sends (the depth of a BMP, or a PNG).
-- **The keys of each model**: their names (`Key:FixedFeature1` to `3`, `Key:Hold`, `Key:NavBack`, `Key:Release`,
+- **The screen of each other model**: which picture it sends (the depth of a BMP, or a PNG).
+- **The keys of each other model**: their names (`Key:FixedFeature1` to `3`, `Key:Hold`, `Key:NavBack`, `Key:Release`,
   `Key:VolDwn`, `Key:Headset`), and what the phone says of a key that it lacks.
 - **What a phone answers** when it refuses the account (HTTP 401, or an error 4 in XML), and when its Web Access is
   off.

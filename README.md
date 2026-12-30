@@ -73,5 +73,5 @@ The pages have their own help: **Help > Contents**, and **Help > This Page**.
 
 ## Status
 
-> PRC 0.4.1. It needs Voice Apps 1.4.1 or later. Its screens and its keys were tested with simulated phones only:
-> see [what was not tested](docs/develop.md#not-tested).
+> PRC 0.4.1. It needs Voice Apps 1.4.1 or later. Its screen and its keys work on a real Cisco 7975. The other models
+> were tested with simulated phones only: see [what was not tested](docs/develop.md#not-tested).
